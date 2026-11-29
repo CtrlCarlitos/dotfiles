@@ -12,10 +12,10 @@
 # everything under custom/); chezmoi must not prune files it did not ship.
 [".oh-my-zsh"]
   type            = "archive"
-  url             = "https://github.com/ohmyzsh/ohmyzsh/archive/c0140703a53eb0d22be44f7bac318d0baacc927c.tar.gz"
+  url             = "https://github.com/ohmyzsh/ohmyzsh/archive/e0fb74a8e229d63ad74f27f15dec8d93f2b64fee.tar.gz"
   exact           = false
   stripComponents = 1
-  checksum.sha256 = "9b0661db3e7466dd396de2a1591ff9b5981572417649254c9d656ac086b09251"
+  checksum.sha256 = "5a05ddfdd2f554cc5b3d43c9164ca795b918b537df26bc32df74b0119747e3c6"
 
 [".oh-my-zsh/custom/plugins/zsh-autosuggestions"]
   type            = "archive"
