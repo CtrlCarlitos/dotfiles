@@ -1967,10 +1967,12 @@ skills_add_all() {
     # show-me (visual diagrams, user-invoked only); study-coach
     # (curriculum-grounded learning bundles); update-docs (docs-vs-code audit;
     # its lint tooling is markdownlint-cli2/lychee/vale, already in
-    # .chezmoidata/packages.yaml). One add: same repo as skill-creator and
+    # .chezmoidata/packages.yaml); council (coordinator that launches other
+    # coding agents for advice, review or a vote; only on explicit request,
+    # launching members spends quota). One add: same repo as skill-creator and
     # code-search above, one fetch - docs/skills-install-strategy.md.
     local -a cc_skills=(mp-code-review deliver git-editor-config release-notes
-        repo-policy show-me study-coach update-docs)
+        repo-policy show-me study-coach update-docs council)
     if skills_up_to_date CtrlCarlitos/skills "${cc_skills[@]}"; then
         info "CtrlCarlitos skills: up to date"
         record_cli_result installed "${#cc_skills[@]}"

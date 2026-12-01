@@ -2568,12 +2568,14 @@ if (Get-Command npx -ErrorAction SilentlyContinue) {
     # deliver (two-gate task lifecycle through authorized merge),
     # git-editor-config, release-notes (draft-only), repo-policy (GitHub
     # settings/governance audit), show-me (user-invoked diagrams), study-coach,
-    # update-docs (docs-vs-code audit; its lint tools are already installed).
-    Invoke-SkillsSource -Label "CtrlCarlitos skills" -Repo 'CtrlCarlitos/skills' -Skills @('mp-code-review', 'deliver', 'git-editor-config', 'release-notes', 'repo-policy', 'show-me', 'study-coach', 'update-docs') -Agents $skAgents -Install {
+    # update-docs (docs-vs-code audit; its lint tools are already installed),
+    # council (launches other coding agents for advice, review or a vote;
+    # explicit request only).
+    Invoke-SkillsSource -Label "CtrlCarlitos skills" -Repo 'CtrlCarlitos/skills' -Skills @('mp-code-review', 'deliver', 'git-editor-config', 'release-notes', 'repo-policy', 'show-me', 'study-coach', 'update-docs', 'council') -Agents $skAgents -Install {
         Write-Host "  Installing CtrlCarlitos skills (skills CLI)..." -ForegroundColor Yellow
         @(Invoke-WithTimeout -Description "CtrlCarlitos skills install" -Seconds 300 -NoStream -Action {
             $skAgents = @({{ includeTemplate "ps-list" .agents.skills.agents }})
-            npx --yes --loglevel=error skills@latest add CtrlCarlitos/skills -s mp-code-review deliver git-editor-config release-notes repo-policy show-me study-coach update-docs -a $skAgents -g -y --copy 2>&1 | Out-Null
+            npx --yes --loglevel=error skills@latest add CtrlCarlitos/skills -s mp-code-review deliver git-editor-config release-notes repo-policy show-me study-coach update-docs council -a $skAgents -g -y --copy 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "skills CLI exited with code $LASTEXITCODE" }
             '__SKILLS_OK__'
         }) -contains '__SKILLS_OK__'

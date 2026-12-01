@@ -11,7 +11,7 @@ skills without the whole thing.
 
 ## Current state (2026-10-05)
 
-- **Catalog**: 26 curated skills, `scripts/curated-agent-skills.txt` (one name
+- **Catalog**: 27 curated skills, `scripts/curated-agent-skills.txt` (one name
   per line; the single source of truth for the verify pass and the OpenCode
   command shims).
 - **Sources** (8 `skills add` calls, in order): `mattpocock/skills` (12:
@@ -21,9 +21,9 @@ skills without the whole thing.
   `anthropics/skills` (`frontend-design`),
   `vercel-labs/skills` (`find-skills`), `vercel-labs/agent-browser`
   (`agent-browser`), `CtrlCarlitos/skills` — our own repo, three adds:
-  `skill-creator` (fork of Anthropic's), `code-search`, and the eight-skill
+  `skill-creator` (fork of Anthropic's), `code-search`, and the nine-skill
   batch `mp-code-review`, `deliver`, `git-editor-config`, `release-notes`,
-  `repo-policy`, `show-me`, `study-coach`, `update-docs` — and
+  `repo-policy`, `show-me`, `study-coach`, `update-docs`, `council` — and
   `Leonxlnx/taste-skill` (`design-taste-frontend`).
 - **Agents**: Claude Code, OpenCode and Codex through the `skills` CLI
   (`.chezmoidata/agents.yaml` `skills.agents`); Antigravity CLI by copying the
@@ -507,11 +507,12 @@ is gone from all four consumers.
 | `study-coach` | curriculum-grounded learning bundles (MINEDUCYT/Santillana) with self-grading exam and flashcard deck |
 | `update-docs` | audits docs against code citing file/line/test evidence; fixes only what is asked (lint tooling already installed, #285) |
 
-One `skills add` for the eight (`CtrlCarlitos/skills`, same repo as
-`skill-creator` and `code-search`):
+One `skills add` for the batch (`CtrlCarlitos/skills`, same repo as
+`skill-creator` and `code-search`; nine names since `council` joined on
+2026-12-01, see the next section):
 
 ```sh
-npx --yes --loglevel=error skills@latest add CtrlCarlitos/skills -s mp-code-review deliver git-editor-config release-notes repo-policy show-me study-coach update-docs -a claude-code opencode codex -g -y --copy
+npx --yes --loglevel=error skills@latest add CtrlCarlitos/skills -s mp-code-review deliver git-editor-config release-notes repo-policy show-me study-coach update-docs council -a claude-code opencode codex -g -y --copy
 ```
 
 **Boundaries.** The three audit skills (`git-editor-config`, `repo-policy`,
@@ -531,6 +532,25 @@ after this change installs the eight once, overwrites the staged
 `mp-code-review` copy with the fork, and the superseded key prunes itself
 (see "Skipping sources that have not changed"). The catalog's verify pass and
 the OpenCode command shims pick the seven new names up from the catalog alone.
+
+## Curated set widened (2026-12-01): +1 our skill, council
+
+`council` landed in `CtrlCarlitos/skills` on 2026-11-22 (#50 there), after the
+batch above was curated, so the repo was no longer installed in full. It joins
+the same batch — no new `skills add`, still 8 controlled `npx` calls.
+
+| Skill | What it does |
+| :-- | :-- |
+| `council` | the agent acts as coordinator: launches other coding agents (members) as one-shot commands, each in its own worktree, collects one independent reply per member, and decides. Three requests: Advise, Review (up to 3 rounds), Vote. No service and no script — plain `git` and agent CLI commands |
+
+**Boundaries.** `council` triggers only when the operator explicitly asks for
+other agents (a council, a second opinion from other agents, a vote), never on
+an ordinary "review my change": launching members spends the operator's quota.
+Members read; only the coordinator changes code.
+
+**State-key note.** The batch's key is unchanged; the missing `council`
+directory makes the batch stale, so the first `dot upgrade` after this change
+reinstalls the nine once.
 
 ## GStack — do not wire in
 
@@ -620,6 +640,9 @@ Skills of interest: `plan-devex-review`, `devex-review`, `qa-only`,
     removed from all four consumers. Catalog: 26 entries; still 8 controlled
     `npx` calls; `tests/skills_source_skip_contract.sh` and
     `tests/agent_skill_wiring_contract.sh` pin both facts and the fork source.
+10. ✅ 2026-12-01: `council` from `CtrlCarlitos/skills` added to the batch in
+    all four files (see "Curated set widened (2026-12-01)"). Catalog: 27
+    entries; still 8 controlled `npx` calls.
 
 Not done / open:
 - ~~`-a antigravity` unverified with `agy` present on a box~~ **Verified
