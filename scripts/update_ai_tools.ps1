@@ -254,9 +254,9 @@ if (Get-Command npx -ErrorAction SilentlyContinue) {
     # Matt Pocock's code-review, self-sufficient GitHub/GitLab issue-ref fetch
     # instead of the setup-matt-pocock-skills dependency, CtrlCarlitos/skills#7),
     # deliver, git-editor-config, release-notes, repo-policy, show-me,
-    # study-coach, update-docs - one add, same repo as skill-creator/code-search.
-    Invoke-SkillsSource -Label 'CtrlCarlitos skills' -Repo 'CtrlCarlitos/skills' -Skills @('mp-code-review', 'deliver', 'git-editor-config', 'release-notes', 'repo-policy', 'show-me', 'study-coach', 'update-docs') -Agents $skAgents -Install {
-        npx --yes --loglevel=error skills@latest add CtrlCarlitos/skills -s mp-code-review deliver git-editor-config release-notes repo-policy show-me study-coach update-docs -a $skAgents -g -y --copy 2>$null | Out-Null
+    # study-coach, update-docs, council - one add, same repo as skill-creator/code-search.
+    Invoke-SkillsSource -Label 'CtrlCarlitos skills' -Repo 'CtrlCarlitos/skills' -Skills @('mp-code-review', 'deliver', 'git-editor-config', 'release-notes', 'repo-policy', 'show-me', 'study-coach', 'update-docs', 'council') -Agents $skAgents -Install {
+        npx --yes --loglevel=error skills@latest add CtrlCarlitos/skills -s mp-code-review deliver git-editor-config release-notes repo-policy show-me study-coach update-docs council -a $skAgents -g -y --copy 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) { Write-Host "$($G.warning)  CtrlCarlitos skills update failed (exit $LASTEXITCODE)" -ForegroundColor Red }
         $LASTEXITCODE -eq 0
     }

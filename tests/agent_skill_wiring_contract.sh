@@ -38,7 +38,7 @@ required_skills=(
     design-taste-frontend
     code-search
     deliver git-editor-config release-notes
-    repo-policy show-me study-coach update-docs
+    repo-policy show-me study-coach update-docs council
 )
 scope="${AGENT_SKILL_WIRING_SCOPE:-all}"
 # On Windows (Git Bash) only the windows scope can hold: the unix half asserts
