@@ -30,6 +30,7 @@ subcommands:
   keys remove NAME  remove the declaration and its local authorization
   harden-ssh        flip sshd to key-only (guarded; needs --confirmed)
   wsl-reconcile     re-sync the :2222 portproxy (Windows host only)
+  ssh-shell         point sshd's login shell at the newest PowerShell 7+ (Windows host only)
   tunnel render     write the machine-local cloudflared config.yml
   tunnel validate   validate the local cloudflared config.yml
 
@@ -49,6 +50,12 @@ cmd_tunnel_validate() { ra_tunnel_validate; }
 cmd_wsl_reconcile() {
     # The :2222 portproxy rule lives on the Windows host (wsl.exe +
     # netsh interface portproxy land); the Unix twin owns nothing here.
+    printf 'not applicable on this platform - run on the Windows host\n'
+}
+
+cmd_ssh_shell() {
+    # sshd's DefaultShell registry value is a Windows OpenSSH setting; a
+    # Unix sshd starts the account's own login shell.
     printf 'not applicable on this platform - run on the Windows host\n'
 }
 
@@ -1045,6 +1052,7 @@ main() {
             ;;
         harden-ssh)    cmd_harden_ssh ${1+"$@"} ;;
         wsl-reconcile) cmd_wsl_reconcile ${1+"$@"} ;;
+        ssh-shell)     cmd_ssh_shell ${1+"$@"} ;;
         tunnel)
             case "${1:-}" in
                 render)  shift; cmd_tunnel_render ${1+"$@"} ;;
