@@ -64,6 +64,8 @@ subcommands:
   keys sync         enforce the local login_keys list, including revocation
   keys remove NAME  remove the declaration and its local authorization
   harden-ssh        flip sshd to key-only (guarded; needs -Confirmed)
+  ssh-shell         point sshd's login shell at the newest PowerShell 7+
+                    (--follow: only retarget an already-managed value)
   wsl-reconcile     re-sync the :2222 portproxy to the current WSL IP
   tunnel render     write the machine-local cloudflared config.yml
   tunnel validate   validate the local cloudflared config.yml
@@ -335,6 +337,7 @@ function Get-RemoteStatusSsh {
             Write-RemoteStatusWarn 'ssh: sshd not installed (manual: install the OpenSSH Server optional capability)'
         }
     }
+    Get-RemoteStatusSshShell
     try { Invoke-RemoteKeys -Action status } catch { Write-RemoteStatusFail "ssh keys: $($_.Exception.Message)" }
 }
 
@@ -575,6 +578,123 @@ function Set-SshdServiceDesired {
         Write-RemoteStatusOk 'ssh: sshd enabled and started (StartupType Automatic)'
     } else {
         Write-RemoteStatusOk 'ssh: sshd already active (Automatic + running)'
+    }
+}
+
+# ---------------------------------------------------------------------------
+# sshd login shell - HKLM:\SOFTWARE\OpenSSH DefaultShell points at the newest
+# PowerShell installed under %ProgramFiles%\PowerShell\<major>\pwsh.exe (the
+# winget/MSI layout: 7.x upgrades in place, a new major lands in its own
+# folder), so a phone or laptop SSH login opens PowerShell instead of
+# cmd.exe and follows a new major. The Store build is never chosen: its
+# WindowsApps alias is not reliably startable by the sshd service.
+# Ownership: an unset value, or one under that root, is managed; any other
+# value is the operator's custom shell and is left alone. A managed value
+# whose binary is gone with no replacement is removed, because sshd refuses
+# every login when DefaultShell names a missing file. RA_PWSH_ROOT is the
+# test seam for the root.
+# ---------------------------------------------------------------------------
+
+function Get-PwshRoot {
+    if (-not [string]::IsNullOrEmpty($env:RA_PWSH_ROOT)) { return $env:RA_PWSH_ROOT }
+    return (Join-Path $env:ProgramFiles 'PowerShell')
+}
+
+function Find-NewestPwsh {
+    # The highest numeric major folder holding a pwsh.exe; previews
+    # (7-preview) are skipped. $null when none is installed.
+    $best = $null
+    $bestMajor = -1
+    foreach ($dir in @(Get-ChildItem -LiteralPath (Get-PwshRoot) -Directory -ErrorAction SilentlyContinue)) {
+        if ($dir.Name -notmatch '^\d+$') { continue }
+        $exe = Join-Path $dir.FullName 'pwsh.exe'
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+        if ([int]$dir.Name -gt $bestMajor) {
+            $bestMajor = [int]$dir.Name
+            $best = $exe
+        }
+    }
+    return $best
+}
+
+function Get-SshDefaultShell {
+    $props = Get-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -ErrorAction SilentlyContinue
+    if ($null -eq $props) { return '' }
+    return [string]$props.DefaultShell
+}
+
+function Get-SshShellPlan {
+    # The one decision status, setup, fix and `ssh-shell --follow` share.
+    # Action: ok | set | remove | absent | custom | custom-missing | skip.
+    param([switch]$FollowOnly)
+    $current = Get-SshDefaultShell
+    $newest = Find-NewestPwsh
+    $root = ((Get-PwshRoot) -replace '/', '\').TrimEnd('\') + '\'
+    $managed = [string]::IsNullOrEmpty($current) -or
+        ($current -replace '/', '\').StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+    $exists = (-not [string]::IsNullOrEmpty($current)) -and (Test-Path -LiteralPath $current -PathType Leaf)
+    $action = 'ok'
+    if (-not $managed) {
+        if ($exists) { $action = 'custom' } else { $action = 'custom-missing' }
+    } elseif ($null -eq $newest) {
+        if ([string]::IsNullOrEmpty($current)) { $action = 'absent' }
+        elseif (-not $exists) { $action = 'remove' }
+    } elseif ($current -ine $newest) {
+        if ([string]::IsNullOrEmpty($current) -and $FollowOnly) { $action = 'skip' } else { $action = 'set' }
+    }
+    return New-Object -TypeName PSObject -Property @{ Action = $action; Current = $current; Target = $newest }
+}
+
+function Update-SshDefaultShell {
+    # The writer behind setup, fix and `dot remote ssh-shell [--follow]`.
+    # Idempotent: an already-newest value records no registry call.
+    # -FollowOnly (what `dot upgrade` runs) retargets a managed value to a
+    # new major but never sets an unset one, and prints only changes.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'the setup/fix/ssh-shell subcommands are the explicit intent carrier and a non-interactive run must never prompt (invariant #10)')]
+    param([switch]$FollowOnly)
+    if ($null -eq (Get-Service -Name sshd -ErrorAction SilentlyContinue)) { return }
+    $plan = Get-SshShellPlan -FollowOnly:$FollowOnly
+    $key = 'HKLM:\SOFTWARE\OpenSSH'
+    switch ($plan.Action) {
+        'set' {
+            New-ItemProperty -Path $key -Name DefaultShell -Value $plan.Target -PropertyType String -Force | Out-Null
+            Write-RemoteStatusOk ("ssh: login shell set to {0}" -f $plan.Target)
+        }
+        'remove' {
+            Remove-ItemProperty -Path $key -Name DefaultShell
+            Write-RemoteStatusWarn ("ssh: login shell {0} is gone and no PowerShell 7+ is installed - DefaultShell removed, logins open cmd.exe (manual: winget install --id Microsoft.PowerShell --exact --source winget --scope machine --installer-type wix, then dot remote fix)" -f $plan.Current)
+        }
+        'absent' {
+            if (-not $FollowOnly) {
+                Write-RemoteStatusWarn ("ssh: login shell cmd.exe - no PowerShell 7+ under {0} (manual: winget install --id Microsoft.PowerShell --exact --source winget --scope machine --installer-type wix, then dot remote fix)" -f (Get-PwshRoot))
+            }
+        }
+        'custom' {
+            if (-not $FollowOnly) { Write-RemoteStatusOk ("ssh: login shell {0} (custom DefaultShell kept)" -f $plan.Current) }
+        }
+        'custom-missing' {
+            Write-RemoteStatusWarn ("ssh: login shell {0} does not exist (custom DefaultShell, not managed: fix or remove it by hand)" -f $plan.Current)
+        }
+        'skip' { }
+        default {
+            if (-not $FollowOnly) { Write-RemoteStatusOk ("ssh: login shell {0} (newest PowerShell)" -f $plan.Current) }
+        }
+    }
+}
+
+function Get-RemoteStatusSshShell {
+    # The doctor's read-only view of the same plan.
+    if ($null -eq (Get-Service -Name sshd -ErrorAction SilentlyContinue)) { return }
+    $plan = Get-SshShellPlan
+    $shown = $plan.Current
+    if ([string]::IsNullOrEmpty($shown)) { $shown = 'cmd.exe' }
+    switch ($plan.Action) {
+        'set'            { Write-RemoteStatusFail ("ssh: login shell {0}, newest PowerShell is {1} (fix: dot remote fix)" -f $shown, $plan.Target) }
+        'remove'         { Write-RemoteStatusFail ("ssh: login shell {0} does not exist - logins fail (fix: dot remote fix)" -f $plan.Current) }
+        'absent'         { Write-RemoteStatusWarn ("ssh: login shell cmd.exe - no PowerShell 7+ under {0} (manual: winget install --id Microsoft.PowerShell --exact --source winget --scope machine --installer-type wix)" -f (Get-PwshRoot)) }
+        'custom'         { Write-RemoteStatusOk ("ssh: login shell {0} (custom DefaultShell)" -f $plan.Current) }
+        'custom-missing' { Write-RemoteStatusFail ("ssh: login shell {0} does not exist - logins fail (custom DefaultShell: fix or remove it by hand)" -f $plan.Current) }
+        default          { Write-RemoteStatusOk ("ssh: login shell {0} (newest PowerShell)" -f $plan.Current) }
     }
 }
 
@@ -1048,6 +1168,7 @@ function Invoke-RemoteSetup {
     # install from here).
     if ((Get-RemoteConfigValue $config 'ssh.enabled' $false) -eq $true) {
         Set-SshdServiceDesired
+        Update-SshDefaultShell
     }
     # Tailscale-dependent paths: the tailnet-scoped firewall rules and RDP
     # (whose rule half is one of them - Set-RdpEnabled is one atomic unit per
@@ -1214,6 +1335,7 @@ function Invoke-RemoteFix {
     if ((Get-RemoteConfigValue $config 'ssh.enabled' $false) -eq $true) {
         Invoke-RemoteKeys -Action validate
         Invoke-WindowsSshFix
+        Update-SshDefaultShell
         Invoke-RemoteKeys -Action sync
     }
     # Firewall re-ensure (spec section 8), Tailscale-gated exactly like
@@ -1277,6 +1399,19 @@ function Invoke-RemoteAccess {
         }
         'status' {
             Get-RemoteStatus
+        }
+        'ssh-shell' {
+            # --follow (what dot upgrade runs) only retargets a managed
+            # value; anything else is the unknown-argument refusal.
+            $follow = $false
+            foreach ($restArg in $Rest) {
+                if (($restArg -eq '--follow') -or ($restArg -eq '-Follow')) {
+                    $follow = $true
+                } else {
+                    throw "ssh-shell: unknown argument: ${restArg}"
+                }
+            }
+            Update-SshDefaultShell -FollowOnly:$follow
         }
         'fix' {
             Invoke-RemoteFix
