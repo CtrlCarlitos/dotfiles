@@ -288,21 +288,21 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y zsh
 
-      # Toolchain parity with the lint job (#132): once the suite itself is
-      # macOS-portable (tests use GNU-only idioms like `stat -c '%a'` that
-      # hard-fail on BSD stat rather than skip), these two installs plus
-      # chezmoi above are everything `bash tests/run.sh --strict` needs here.
+      # Toolchain parity with the lint job (#132), ahead of the suite itself
+      # being macOS-portable (tests use GNU-only idioms like `stat -c '%a'`
+      # that hard-fail on BSD stat rather than skip). No step below uses it yet.
       #
-      # shellcheck comes from the upstream release binary, not Homebrew: when
-      # the runner image has no shellcheck bottle, `brew install shellcheck`
-      # compiles it from source (ghc + cabal, 2 GB+) and the job hits its
-      # 15-minute timeout. Pinned by version and sha256 per architecture.
+      # Nothing here may come from Homebrew: this job runs on macos-15-intel,
+      # and Homebrew no longer builds bottles for Intel, so `brew install`
+      # compiles from source (shellcheck: ghc + cabal, 2 GB+; coreutils:
+      # openssl) and the job hits its 15-minute timeout. shellcheck is the
+      # upstream release binary, pinned by version and sha256 per architecture.
+      # coreutils is dropped: the suite only wanted its `gtimeout`, and without
+      # one tests/run.sh warns and runs without per-test time limits.
       - name: Install shellcheck (macOS)
         if: matrix.os == 'macos-latest'
         timeout-minutes: 5
         env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
           SHELLCHECK_VERSION: v0.12.0
         run: |
           case "$(uname -m)" in
@@ -319,7 +319,6 @@ jobs:
           install -m 0755 "$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}/shellcheck" "$HOME/.local/bin/shellcheck"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/shellcheck" --version
-          brew install coreutils
 
       - name: Verify chezmoi version
         run: ~/.local/bin/chezmoi --version
