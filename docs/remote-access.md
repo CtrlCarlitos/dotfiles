@@ -93,7 +93,8 @@ Idempotent configure for the running host: already-correct state is verified,
 not rewritten, and a second run makes zero mutations. Missing prerequisites
 are reported, never installed.
 
-- **Windows:** sshd Automatic + running; the `OpenSSH-Tailscale` (:22),
+- **Windows:** sshd Automatic + running; its login shell (see
+  [SSH login shell](#ssh-login-shell-windows)); the `OpenSSH-Tailscale` (:22),
   `WSL-SSH-Tailscale` (:2222), and `RemoteDesktop-Tailscale` (:3389) rules
   scoped to the Tailscale interface and tailnet address space; Remote Desktop
   when `rdp.enabled`; optional Windows-side WSL port forwarding;
@@ -181,6 +182,30 @@ login_keys = ["id_phone", "id_laptop"]
 
 With `wsl.enabled` absent or false, the WSL arm degrades to a WARN naming the
 manual action instead of touching the distro.
+
+### SSH login shell (Windows)
+
+An SSH login to the Windows host opens the newest PowerShell 7+ instead of
+`cmd.exe`. `setup`, `fix` and `dot remote ssh-shell` point sshd's
+`HKLM:\SOFTWARE\OpenSSH` `DefaultShell` at the highest
+`%ProgramFiles%\PowerShell\<major>\pwsh.exe` (previews skipped), and `dot
+upgrade` runs `dot remote ssh-shell --follow` after its winget sweep, so a
+new major (`...\PowerShell\8\`) is picked up. `--follow` only retargets a
+value this manages; it never sets an unset one.
+
+- The per-user Store package (MSIX, under `WindowsApps`) is never chosen:
+  sshd cannot reliably start it. It is also winget's default installer for
+  `Microsoft.PowerShell`; the catalog takes the machine-wide MSI with
+  `--scope machine --installer-type wix`. To move a Store copy, from an
+  elevated Windows PowerShell (`powershell.exe`, not pwsh):
+  `winget uninstall --id Microsoft.PowerShell --exact`, then
+  `winget install --id Microsoft.PowerShell --exact --source winget --scope machine --installer-type wix`,
+  then `dot remote ssh-shell`.
+- A `DefaultShell` outside `%ProgramFiles%\PowerShell` is your custom shell
+  and is left alone.
+- A managed value whose `pwsh.exe` is gone, with no other major installed, is
+  removed (logins fall back to `cmd.exe`): sshd refuses every login while
+  `DefaultShell` names a missing file.
 
 ## 10. `dot remote tunnel render` and `tunnel validate`
 
