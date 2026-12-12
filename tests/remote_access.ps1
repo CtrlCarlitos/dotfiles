@@ -135,6 +135,7 @@ $script:SshdServiceStatus = 'Running'
 $script:SshdServiceStartType = 'Automatic'
 $script:CloudflaredServiceStatus = $null
 $script:RdpDenyTSConnections = 0
+$script:SshDefaultShell = $null
 # The setup call log: every mutating seam override appends one line per call
 # (the bash suite's $scratch/calls twin), and the stub state moves with the
 # write, so a second pass sees the already-correct state and records nothing.
@@ -246,7 +247,34 @@ function Get-ItemProperty {
         if ($null -eq $script:RdpDenyTSConnections) { return $null }
         return New-Object -TypeName PSObject -Property @{ fDenyTSConnections = $script:RdpDenyTSConnections }
     }
+    if ($Path -like '*\OpenSSH' -and $Name -eq 'DefaultShell') {
+        # The sshd login-shell seam: $null answers "value not set".
+        if ([string]::IsNullOrEmpty($script:SshDefaultShell)) { return $null }
+        return New-Object -TypeName PSObject -Property @{ DefaultShell = $script:SshDefaultShell }
+    }
     return $null
+}
+
+function New-ItemProperty {
+    # The DefaultShell write seam: records the call and moves the stub value.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '', Justification = 'the override IS the seam - the twin must be probed, not the host')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'recording seam - the stub changes scenario state only')]
+    [CmdletBinding()]
+    param([string]$Path, [string]$Name, $Value, [string]$PropertyType, [switch]$Force)
+    if ($Path -like '*\OpenSSH' -and $Name -eq 'DefaultShell') { $script:SshDefaultShell = [string]$Value }
+    # PropertyType and -Force are part of the pinned call: a String value,
+    # overwriting any earlier one.
+    $script:Calls += ("New-ItemProperty -Path {0} -Name {1} -Value {2} -PropertyType {3} -Force:{4}" -f $Path, $Name, $Value, $PropertyType, [bool]$Force)
+}
+
+function Remove-ItemProperty {
+    # The DefaultShell removal seam: records the call and clears the value.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '', Justification = 'the override IS the seam - the twin must be probed, not the host')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'recording seam - the stub changes scenario state only')]
+    [CmdletBinding()]
+    param([string]$Path, [string]$Name)
+    if ($Path -like '*\OpenSSH' -and $Name -eq 'DefaultShell') { $script:SshDefaultShell = $null }
+    $script:Calls += ("Remove-ItemProperty -Path {0} -Name {1}" -f $Path, $Name)
 }
 
 function Invoke-WslKeysStub {
@@ -704,6 +732,12 @@ try {
     $ProgramData_ = Join-Path $Tmp 'programdata'
     New-Item -ItemType Directory -Force -Path $ProgramData_ | Out-Null
     $env:ProgramData = $ProgramData_
+    # The sshd login-shell scan reads RA_PWSH_ROOT, never the host's real
+    # %ProgramFiles%\PowerShell: empty by default, so every other scenario
+    # sees "no PowerShell 7+" and records no DefaultShell write.
+    $PwshRoot_ = Join-Path $Tmp 'pwsh-root'
+    New-Item -ItemType Directory -Force -Path $PwshRoot_ | Out-Null
+    $env:RA_PWSH_ROOT = $PwshRoot_
 
     # 1. Unknown subcommand: usage on stderr, exit 2.
     $r = Invoke-TwinChild @('definitely-not-a-subcommand')
@@ -1303,6 +1337,73 @@ try {
     $keyPython = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
     & $keyPython --version
     $script:LocalAdmin = $false
+    # 40. The sshd login shell (HKLM:\SOFTWARE\OpenSSH DefaultShell): setup
+    #     and fix point it at the newest numeric major under RA_PWSH_ROOT
+    #     (7-preview skipped), a second pass records nothing, a new major is
+    #     followed, --follow never sets an unset value, a custom value is
+    #     kept, a managed value whose binary vanished is removed, and status
+    #     reports each state. sshd must exist for any of it to run.
+    $script:ConfigFixture = Join-Path $RepoRoot 'tests/fixtures/remote_access/full-win.json'
+    $script:SshdServiceStatus = 'Running'
+    $script:SshdServiceStartType = 'Automatic'
+    $script:WslStatusOk = $true
+    $pwsh7 = Join-Path $PwshRoot_ '7\pwsh.exe'
+    $pwsh8 = Join-Path $PwshRoot_ '8\pwsh.exe'
+    $pwshPreview = Join-Path $PwshRoot_ '9-preview\pwsh.exe'
+    foreach ($exe in @($pwsh7, $pwshPreview)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $exe) | Out-Null
+        [IO.File]::WriteAllText($exe, '')
+    }
+    $script:SshDefaultShell = $null
+    $out = Get-StatusOutput
+    Assert-OutputHas $out ($MarkFail + ' ssh: login shell cmd.exe, newest PowerShell is ' + $pwsh7) 'status: unset login shell with pwsh 7 present FAILs naming the target'
+    $script:Calls = @()
+    $null = ((Invoke-RemoteAccess 'ssh-shell' '--follow') *>&1)
+    if ($script:Calls.Count -eq 0) { Ok 'ssh-shell --follow never sets an unset DefaultShell' } else { Fail 'ssh-shell --follow never sets an unset DefaultShell' ($script:Calls -join '; ') }
+    $script:Calls = @()
+    $out = ((Invoke-RemoteAccess 'ssh-shell') *>&1) -join "`n"
+    Assert-RecordedCall ('New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -Value ' + $pwsh7 + ' -PropertyType String -Force:True') 'ssh-shell sets DefaultShell to the newest major (preview skipped), as a String, overwriting'
+    Assert-OutputHas $out ('ssh: login shell set to ' + $pwsh7) 'ssh-shell reports the login shell it set'
+    $script:Calls = @()
+    $out = ((Invoke-RemoteAccess 'ssh-shell') *>&1) -join "`n"
+    Assert-NoRecordedCall 'New-ItemProperty*' 'second pass: an already-newest DefaultShell records no write'
+    Assert-OutputHas $out ($MarkOk + ' ssh: login shell ' + $pwsh7 + ' (newest PowerShell)') 'second pass verifies the current login shell'
+    # setup and fix carry the same writer on their ssh.enabled arms.
+    $twinText = Get-Content -Raw -LiteralPath $Twin
+    if ($twinText -match '(?s)Set-SshdServiceDesired\s+Update-SshDefaultShell') { Ok 'setup runs the login-shell writer after sshd' } else { Fail 'setup runs the login-shell writer after sshd' '' }
+    if ($twinText -match '(?s)Invoke-WindowsSshFix\s+Update-SshDefaultShell') { Ok 'fix runs the login-shell writer after the sshd repair' } else { Fail 'fix runs the login-shell writer after the sshd repair' '' }
+    # dot upgrade follows a new major after its winget sweep (follow-only).
+    $upgradeText = Get-Content -Raw -LiteralPath (Join-Path $RepoRoot 'scripts/dotupgrade.ps1')
+    if ($upgradeText -match "(?s)Invoke-WingetUpgradeAll.+'remote-access\.ps1'\) ssh-shell --follow") { Ok 'dot upgrade runs ssh-shell --follow after the winget sweep' } else { Fail 'dot upgrade runs ssh-shell --follow after the winget sweep' '' }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $pwsh8) | Out-Null
+    [IO.File]::WriteAllText($pwsh8, '')
+    $script:Calls = @()
+    $out = ((Invoke-RemoteAccess 'ssh-shell' '--follow') *>&1) -join "`n"
+    Assert-RecordedCall ('New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -Value ' + $pwsh8 + '*') 'ssh-shell --follow moves a managed DefaultShell to the new major'
+    $script:Calls = @()
+    $out = ((Invoke-RemoteAccess 'ssh-shell' '--follow') *>&1) -join "`n"
+    if ([string]::IsNullOrEmpty($out) -and ($script:Calls.Count -eq 0)) { Ok 'ssh-shell --follow on an up-to-date host is silent and call-free' } else { Fail 'ssh-shell --follow on an up-to-date host is silent and call-free' ($out + ' | ' + ($script:Calls -join '; ')) }
+    $custom = Join-Path $Tmp 'custom-shell.exe'
+    [IO.File]::WriteAllText($custom, '')
+    $script:SshDefaultShell = $custom
+    $script:Calls = @()
+    $out = ((Invoke-RemoteAccess 'ssh-shell') *>&1) -join "`n"
+    Assert-NoRecordedCall '*ItemProperty*' 'a custom DefaultShell outside the PowerShell root is kept'
+    Assert-OutputHas $out 'custom DefaultShell kept' 'ssh-shell names the kept custom shell'
+    $script:SshDefaultShell = Join-Path $PwshRoot_ '6\pwsh.exe'
+    Remove-Item -Recurse -Force (Join-Path $PwshRoot_ '7'), (Join-Path $PwshRoot_ '8')
+    $out = Get-StatusOutput
+    Assert-OutputHas $out 'does not exist - logins fail (fix: dot remote fix)' 'status: a managed DefaultShell naming a missing binary FAILs'
+    $script:Calls = @()
+    $out = ((Invoke-RemoteAccess 'ssh-shell') *>&1) -join "`n"
+    Assert-RecordedCall 'Remove-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell' 'a managed DefaultShell whose binary is gone (no replacement) is removed'
+    Assert-OutputHas $out 'logins open cmd.exe' 'the removal names the cmd.exe fallback'
+    $threw = $false
+    try { $null = ((Invoke-RemoteAccess 'ssh-shell' '--wat') *>&1) } catch { $threw = $true }
+    if ($threw) { Ok 'ssh-shell refuses an unknown argument' } else { Fail 'ssh-shell refuses an unknown argument' '' }
+    $script:SshDefaultShell = $null
+    Remove-Item -Recurse -Force (Join-Path $PwshRoot_ '9-preview')
+
     $keyConfig = Join-Path $Tmp 'key-contract.json'
     $script:KeyConfigPath = Join-Path $Tmp 'key-contract.toml'
     [IO.File]::WriteAllText($script:KeyConfigPath, "[data.remote_access.ssh]`nlogin_keys = [`"id_contract`"]`n")
@@ -1332,6 +1433,7 @@ try {
     $env:HOME = $savedHome
     $env:USERPROFILE = $savedProfile
     $env:ProgramData = $savedProgramData
+    Remove-Item Env:RA_PWSH_ROOT -ErrorAction SilentlyContinue
     Remove-Item Env:RA_SSHD_CONFIG -ErrorAction SilentlyContinue
     Remove-Item Env:RA_TUNNEL_CONFIG -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue

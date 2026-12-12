@@ -195,6 +195,14 @@ if ($skipPackageSweeps) {
     Write-Host "  winget not found - skipping winget packages." -ForegroundColor Yellow
 }
 
+# --- 1a1. sshd's login shell follows a new PowerShell major: the sweep above can land pwsh 8 in
+# %ProgramFiles%\PowerShell\8 beside 7. `ssh-shell --follow` retargets only a DefaultShell that
+# `dot remote setup` manages (never sets an unset one) and prints only a change. A child script,
+# so its 'Stop' preference stays in its own scope.
+if (Get-Service -Name sshd -ErrorAction SilentlyContinue) {
+    try { & (Join-Path $PSScriptRoot 'remote-access.ps1') ssh-shell --follow } catch { Write-Host "  sshd login shell check failed: $($_.Exception.Message) - run: dot remote fix" -ForegroundColor Yellow }
+}
+
 Add-DotTimingMark -Name 'WSL'
 # --- 1a2. WSL updates itself: no package manager owns it (catalog note on wsl2). A running distro
 # keeps the old version until WSL restarts; nothing is shut down here.
