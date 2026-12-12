@@ -1333,4 +1333,15 @@ function Invoke-RemoteAccess {
 # REMOTE_ACCESS_NO_MAIN=1 keeps dispatch off: the test harness dot-sources
 # this file and drives the functions level (the bash twin's RA_NO_MAIN
 # mirror). Every direct caller goes through the guard below.
-if (-not $env:REMOTE_ACCESS_NO_MAIN) { Invoke-RemoteAccess @args }
+# A terminating error (a guard's refusal, a bad argument, a failed write)
+# prints as its one-line message on stderr and exits 1: the full error record
+# (`At ...:842 char:9`, CategoryInfo) read like a crash. The functions still
+# throw, so the tests and in-script callers see the error as before.
+if (-not $env:REMOTE_ACCESS_NO_MAIN) {
+    try {
+        Invoke-RemoteAccess @args
+    } catch {
+        [Console]::Error.WriteLine($_.Exception.Message)
+        exit 1
+    }
+}

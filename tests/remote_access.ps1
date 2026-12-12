@@ -1125,6 +1125,10 @@ try {
     $r = Invoke-TwinChild @('harden-ssh')
     if ($r.Exit -eq 1) { Ok 'zero-keys harden-ssh exits 1 through the dispatcher' } else { Fail 'zero-keys harden-ssh exits 1 through the dispatcher' ("exit=$($r.Exit) out=$($r.Output)") }
     Assert-OutputHas $r.Output 'no authorized key' 'the zero-keys refusal names the key guard'
+    # A refusal reads as one line, not a PowerShell error record (the
+    # `At ...:842 char:9` / CategoryInfo block looked like a crash).
+    $refusalLines = @($r.Output -split "`n" | Where-Object { $_.Trim() })
+    if (($refusalLines.Count -eq 1) -and ($refusalLines[0] -like 'harden-ssh: *')) { Ok 'a dispatcher refusal prints exactly one line' } else { Fail 'a dispatcher refusal prints exactly one line' $r.Output }
 
     $script:LocalAdmin = $true
     $adminKeyPath = Join-Path $env:ProgramData 'ssh/administrators_authorized_keys'
