@@ -47,7 +47,7 @@ line goes in that vendor's group (Claude Code → `claude_cli`, Claude Desktop
 Playwright Chromium). Something a *human* uses → `dev_desktop` (e.g. Chrome).
 
 **Wiring keys off CLI groups only.** The superpowers plugins and the curated
-skills pass (18 curated skills, `scripts/curated-agent-skills.txt`) gate on
+skills pass (27 curated skills, `scripts/curated-agent-skills.txt`) gate on
 `claude_cli`, `opencode_cli`, `antigravity_cli`, and `agent_toolkit` — never on
 the desktop groups. The guardrail planes are
 registered by the agent-guardrails installer (`guardrail setup`) for each agent

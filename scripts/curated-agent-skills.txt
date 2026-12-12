@@ -29,3 +29,4 @@ repo-policy
 show-me
 study-coach
 update-docs
+council

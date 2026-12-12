@@ -1501,10 +1501,13 @@ claude_superpowers_installs_file() {
 }
 
 # claude_superpowers_user_version - the user-scope install's version (the one `dot upgrade`
-# updates); empty and exit 1 when there is none or the lookup failed.
+# updates); empty and exit 1 when there is none or the lookup failed. The awk drains its
+# producer and prints in END: an `exit` after the first user row closes the pipe under a
+# still-writing producer, SIGPIPE fails the pipeline under pipefail, and `|| v=""` would
+# wipe the version already captured (Windows suite, 2026-11-24).
 claude_superpowers_user_version() {
     local v
-    v="$(claude_superpowers_installs | awk -F'\t' '$2 == "user" { print $1; exit }')" || v=""
+    v="$(claude_superpowers_installs | awk -F'\t' '$2 == "user" && !u { v = $1; u = 1 } END { if (u) print v }')" || v=""
     [ -n "$v" ] || return 1
     printf '%s\n' "$v"
 }
@@ -1964,10 +1967,12 @@ skills_add_all() {
     # show-me (visual diagrams, user-invoked only); study-coach
     # (curriculum-grounded learning bundles); update-docs (docs-vs-code audit;
     # its lint tooling is markdownlint-cli2/lychee/vale, already in
-    # .chezmoidata/packages.yaml). One add: same repo as skill-creator and
+    # .chezmoidata/packages.yaml); council (coordinator that launches other
+    # coding agents for advice, review or a vote; only on explicit request,
+    # launching members spends quota). One add: same repo as skill-creator and
     # code-search above, one fetch - docs/skills-install-strategy.md.
     local -a cc_skills=(mp-code-review deliver git-editor-config release-notes
-        repo-policy show-me study-coach update-docs)
+        repo-policy show-me study-coach update-docs council)
     if skills_up_to_date CtrlCarlitos/skills "${cc_skills[@]}"; then
         info "CtrlCarlitos skills: up to date"
         record_cli_result installed "${#cc_skills[@]}"
