@@ -196,6 +196,14 @@ printf '%s' "$out" | grep -Fq 'not applicable on this platform - run on the Wind
     fail "wsl-reconcile must print the not-applicable line (got: $out)"
 pass
 
+# 2b. ssh-shell on Unix: sshd's DefaultShell is a Windows OpenSSH setting.
+rc=0
+out="$(ra_run ssh-shell 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] || fail "ssh-shell must exit 0 on Unix (got $rc)"
+printf '%s' "$out" | grep -Fq 'not applicable on this platform - run on the Windows host' ||
+    fail "ssh-shell must print the not-applicable line (got: $out)"
+pass
+
 # 3. status with [data.remote_access] absent (off.json): not configured, exit 0.
 #    After the dispatcher's shift this is an argless handler call - the
 #    empty-argv path that bash 3.2's set -u mishandles as plain "$@".
