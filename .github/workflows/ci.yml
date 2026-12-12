@@ -292,9 +292,34 @@ jobs:
       # macOS-portable (tests use GNU-only idioms like `stat -c '%a'` that
       # hard-fail on BSD stat rather than skip), these two installs plus
       # chezmoi above are everything `bash tests/run.sh --strict` needs here.
+      #
+      # shellcheck comes from the upstream release binary, not Homebrew: when
+      # the runner image has no shellcheck bottle, `brew install shellcheck`
+      # compiles it from source (ghc + cabal, 2 GB+) and the job hits its
+      # 15-minute timeout. Pinned by version and sha256 per architecture.
       - name: Install shellcheck (macOS)
         if: matrix.os == 'macos-latest'
-        run: brew install shellcheck coreutils
+        timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          SHELLCHECK_VERSION: v0.12.0
+        run: |
+          case "$(uname -m)" in
+            arm64)  sc_arch=aarch64; sc_sha=c014f7e5f766d68c9ce6f2cd322f8c2b7e531dc7ad7f008b30ec76b6d606a307 ;;
+            x86_64) sc_arch=x86_64;  sc_sha=5d7d970bb3b1f4bbc085bb832931732628969873df9e13678cd0204ab540fc65 ;;
+            *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          sc_tgz="shellcheck-${SHELLCHECK_VERSION}.darwin.${sc_arch}.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$sc_tgz" \
+            "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${sc_tgz}"
+          echo "${sc_sha}  $RUNNER_TEMP/$sc_tgz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/$sc_tgz" -C "$RUNNER_TEMP"
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$RUNNER_TEMP/shellcheck-${SHELLCHECK_VERSION}/shellcheck" "$HOME/.local/bin/shellcheck"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/shellcheck" --version
+          brew install coreutils
 
       - name: Verify chezmoi version
         run: ~/.local/bin/chezmoi --version
