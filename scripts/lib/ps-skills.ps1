@@ -1052,6 +1052,9 @@ function Invoke-OpenCodeSuperpowersRefresh {
 #
 # -Supersedes names entries $Spec replaces: the first one found is swapped for $Spec in place, the
 # rest are dropped (OpenCode 2's absolute path for the V1 `~` spelling, dotfiles#434 Run 15).
+# On OpenCode 2 (`plugins`), any superseded entries or copies of $Spec in a legacy V1 `plugin` key
+# are also stripped (dropping `plugin` once empty, keeping unrelated user entries) because
+# OpenCode 2 merges both keys and fails duplicates with "Duplicate plugin ID".
 function Add-OpenCodePluginSpec {
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Spec, [string[]]$Supersedes = @())
     # The key is the machine major's native shape (dotfiles#395): plugin (V1)
@@ -1088,6 +1091,17 @@ function Add-OpenCodePluginSpec {
     }
     if ($plugins -notcontains $Spec) {
         $json | Add-Member -MemberType NoteProperty -Name $key -Value @($plugins + $Spec) -Force
+    }
+    if ($key -eq 'plugins' -and $json.PSObject.Properties['plugin']) {
+        $legacyKept = @()
+        foreach ($p in @(if ($null -ne $json.plugin) { $json.plugin })) {
+            if ($p -ne $Spec -and $Supersedes -notcontains $p) { $legacyKept += $p }
+        }
+        if ($legacyKept.Count -eq 0) {
+            $json.PSObject.Properties.Remove('plugin')
+        } else {
+            $json | Add-Member -MemberType NoteProperty -Name 'plugin' -Value @($legacyKept) -Force
+        }
     }
     [IO.File]::WriteAllLines($Path, ($json | ConvertTo-Json -Depth 10), $utf8)
 }

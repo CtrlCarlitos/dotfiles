@@ -2192,9 +2192,13 @@ if (Get-Command npm -ErrorAction SilentlyContinue) {
         # OpenCode 2 loads a directory plugin by its absolute path and does not expand `~`: it read
         # the V1 spelling as an npm `file:` package whose update check failed on every start, leaving
         # a literal `~` tree in its npm cache (dotfiles#434 Run 15; Superpowers' index.js says the
-        # same). Replace that entry on machines this installer already wrote it to.
+        # same). Replace both V1 spellings across V2's `plugins` and legacy V1's `plugin` key so
+        # OpenCode 2 does not merge duplicates and fail the plugin.
         $ocPluginSpec = Join-Path $ocConfigDir 'node_modules\superpowers'
-        $ocSupersedes = @('~/.config/opencode/node_modules/superpowers')
+        $ocSupersedes = @(
+            '~/.config/opencode/node_modules/superpowers',
+            'superpowers@git+https://github.com/obra/superpowers.git'
+        )
 {{- end }}
         New-Item -ItemType Directory -Force -Path $ocConfigDir | Out-Null
         # --allow-git=all: npm 12+ blocks git-URL dependencies by default
