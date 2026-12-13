@@ -12,10 +12,10 @@
 # everything under custom/); chezmoi must not prune files it did not ship.
 [".oh-my-zsh"]
   type            = "archive"
-  url             = "https://github.com/ohmyzsh/ohmyzsh/archive/2dee1cb94f5221de0bc13f4f3fa3680d58207f9e.tar.gz"
+  url             = "https://github.com/ohmyzsh/ohmyzsh/archive/8e3f188f0163b652e8c899bc47aae5ba66cfce45.tar.gz"
   exact           = false
   stripComponents = 1
-  checksum.sha256 = "604404f7e2f9255350bc19da4e850b268a0581110ba34f8863ec1923d24ea051"
+  checksum.sha256 = "b0c8b5981b27e0295e3018f20a48e545df5ca17d551eb617a66d06daaefd69d9"
 
 [".oh-my-zsh/custom/plugins/zsh-autosuggestions"]
   type            = "archive"
@@ -26,17 +26,17 @@
 
 [".oh-my-zsh/custom/plugins/zsh-syntax-highlighting"]
   type            = "archive"
-  url             = "https://github.com/zsh-users/zsh-syntax-highlighting/archive/e6683f20e5c38d3e5447f45845d04ddda75d0f23.tar.gz"
+  url             = "https://github.com/zsh-users/zsh-syntax-highlighting/archive/0c549153c86faeac6078497c9c34a4abb11da001.tar.gz"
   exact           = true
   stripComponents = 1
-  checksum.sha256 = "6e8258a74e6f3cac03e1bb5ee72504bc4d819904e9aa742d62f60833168db265"
+  checksum.sha256 = "f33aa1b86af4411e517c2acfff02b56fdf94e873ca5c95687f0f5b65ef7dc871"
 
 [".oh-my-zsh/custom/plugins/zsh-completions"]
   type            = "archive"
-  url             = "https://github.com/zsh-users/zsh-completions/archive/b5956035a7307e7e0a87a2f2937ad9c715cca72e.tar.gz"
+  url             = "https://github.com/zsh-users/zsh-completions/archive/cd09686037aaaaf5fa13f820d69461f98fa7b6fe.tar.gz"
   exact           = true
   stripComponents = 1
-  checksum.sha256 = "ee9225d7d784d333e117163116c73b0ba1380d87a9a4125071b34cf05aeb2e05"
+  checksum.sha256 = "df62a59580487dfd21a03e8a0ab81c08d9e5e63a7b4121262b782e4cc10a5342"
 
 [".oh-my-zsh/custom/plugins/zsh-history-substring-search"]
   type            = "archive"
