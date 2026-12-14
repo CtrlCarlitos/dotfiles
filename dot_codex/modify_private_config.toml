@@ -79,6 +79,44 @@
         "shell_environment_policy.set.GIT_COMMITTER_EMAIL" `"258988202+c20260202@users.noreply.github.com"`
       ) -}}
 {{- end -}}
+{{- /* ...and signs with the BOT's key: without this, signing stays at
+       ~/.gitconfig's (the operator's key) and GitHub reports the bot's commits
+       "unknown_key" (dotfiles#525). git's GIT_CONFIG_COUNT/KEY_n/VALUE_n:
+       on WSL (relay mode) the bot's git-agent wrapper (the default account's
+       filtered socket holds no bot key); elsewhere user.signingkey = the bot's
+       signing .pub; neither on this machine: nothing, since a key git cannot
+       reach fails every commit. Whatever is not forced is $dropped - removed
+       from the set table - so losing the key or changing mode leaves nothing
+       stale. Twin of dot_claude/modify_settings.json;
+       tests/agent_gh_identity_contract.sh. */ -}}
+{{- $dropped := dict -}}
+{{- if hasKey . "githubBot" -}}
+{{-   $sp := "shell_environment_policy.set." -}}
+{{-   range list "GIT_CONFIG_COUNT" "GIT_CONFIG_KEY_0" "GIT_CONFIG_VALUE_0" "GIT_CONFIG_KEY_1" "GIT_CONFIG_VALUE_1" -}}
+{{-     $_ := set $dropped (printf "%s%s" $sp .) true -}}
+{{-   end -}}
+{{-   $sign := dict -}}
+{{-   $botAgent := joinPath .chezmoi.homeDir ".local" "bin" "git-agent-github-c20260202" -}}
+{{-   if stat $botAgent -}}
+{{-     $sign = dict
+          (printf "%sGIT_CONFIG_COUNT" $sp) `"2"`
+          (printf "%sGIT_CONFIG_KEY_0" $sp) `"gpg.ssh.program"`
+          (printf "%sGIT_CONFIG_VALUE_0" $sp) (printf "%q" $botAgent)
+          (printf "%sGIT_CONFIG_KEY_1" $sp) `"gpg.ssh.defaultKeyCommand"`
+          (printf "%sGIT_CONFIG_VALUE_1" $sp) (printf "%q" (printf "\"%s\" key" $botAgent))
+-}}
+{{-   else if stat (joinPath .chezmoi.homeDir ".ssh" "id_c20260202_sign.pub") -}}
+{{-     $sign = dict
+          (printf "%sGIT_CONFIG_COUNT" $sp) `"1"`
+          (printf "%sGIT_CONFIG_KEY_0" $sp) `"user.signingkey"`
+          (printf "%sGIT_CONFIG_VALUE_0" $sp) `"~/.ssh/id_c20260202_sign.pub"`
+-}}
+{{-   end -}}
+{{-   range $k, $v := $sign -}}
+{{-     $_ := unset $dropped $k -}}
+{{-   end -}}
+{{-   $forced = merge $forced $sign -}}
+{{- end -}}
 
 {{- /* Pre-format every forced "key = value" line once, padded to share its
        table's widest key (docs/invariants.md #15: a block of two+ key = value
@@ -157,6 +195,8 @@
 {{-         $_ := set $st "out" (append $st.out (printf "%s = %s" $key (get $forced $path))) -}}
 {{-         $_ := set $st.done $path true -}}
 {{-       end -}}
+{{-     else if hasKey $dropped $path -}}
+{{- /* a key this template once forced and must now remove: drop the line */ -}}
 {{-     else -}}
 {{-       $_ := set $st "out" (append $st.out $line) -}}
 {{-     end -}}
