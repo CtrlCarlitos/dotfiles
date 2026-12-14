@@ -40,6 +40,39 @@
 {{-   $_ := set $env "GIT_AUTHOR_EMAIL" "258988202+c20260202@users.noreply.github.com" -}}
 {{-   $_ := set $env "GIT_COMMITTER_NAME" "c20260202" -}}
 {{-   $_ := set $env "GIT_COMMITTER_EMAIL" "258988202+c20260202@users.noreply.github.com" -}}
+{{- /* The bot's commits are signed with the BOT's key. The four vars above
+       left signing to ~/.gitconfig - the operator's key - so every bot commit
+       was signed by a key GitHub knows only on the operator's account:
+       "unknown_key", failing main's required_signatures (dotfiles#525). git's
+       GIT_CONFIG_COUNT/KEY_n/VALUE_n set config for this session only:
+         WSL (relay mode): the keys live in the Windows agent and git signs
+           through a per-account filtered socket (git-agent-<alias>, written by
+           run_onchange_generate_identities only on WSL). The default account's
+           wrapper holds no bot key, so the override is the bot's WRAPPER -
+           pointing user.signingkey at the bot key would fail every commit.
+         Everywhere else: user.signingkey = the bot's signing .pub.
+       Neither present: nothing - a key git cannot reach fails every commit,
+       worse than the operator's key. Our previous override is always cleared
+       first (only ours: KEY_0 names one of our two keys), so a machine that
+       loses the key, or changes mode, keeps nothing stale.
+       tests/agent_gh_identity_contract.sh. */ -}}
+{{-   if has (get $env "GIT_CONFIG_KEY_0" | toString) (list "user.signingkey" "gpg.ssh.program") -}}
+{{-     range list "GIT_CONFIG_COUNT" "GIT_CONFIG_KEY_0" "GIT_CONFIG_VALUE_0" "GIT_CONFIG_KEY_1" "GIT_CONFIG_VALUE_1" -}}
+{{-       $_ := unset $env . -}}
+{{-     end -}}
+{{-   end -}}
+{{-   $botAgent := joinPath .chezmoi.homeDir ".local" "bin" "git-agent-github-c20260202" -}}
+{{-   if stat $botAgent -}}
+{{-     $_ := set $env "GIT_CONFIG_COUNT" "2" -}}
+{{-     $_ := set $env "GIT_CONFIG_KEY_0" "gpg.ssh.program" -}}
+{{-     $_ := set $env "GIT_CONFIG_VALUE_0" $botAgent -}}
+{{-     $_ := set $env "GIT_CONFIG_KEY_1" "gpg.ssh.defaultKeyCommand" -}}
+{{-     $_ := set $env "GIT_CONFIG_VALUE_1" (printf "\"%s\" key" $botAgent) -}}
+{{-   else if stat (joinPath .chezmoi.homeDir ".ssh" "id_c20260202_sign.pub") -}}
+{{-     $_ := set $env "GIT_CONFIG_COUNT" "1" -}}
+{{-     $_ := set $env "GIT_CONFIG_KEY_0" "user.signingkey" -}}
+{{-     $_ := set $env "GIT_CONFIG_VALUE_0" "~/.ssh/id_c20260202_sign.pub" -}}
+{{-   end -}}
 {{-   $_ := set $cur "env" $env -}}
 {{- end -}}
 {{- toPrettyJson $cur }}
