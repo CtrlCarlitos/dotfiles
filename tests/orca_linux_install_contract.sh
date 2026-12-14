@@ -29,7 +29,7 @@ render_to "$tmp/installer.sh" sh '{"dev_desktop": true}'
 fn() { awk -v n="$1" 'index($0, n "() {") == 1 {on = 1} on {print} on && /^\}/ {exit}' "$tmp/installer.sh"; }
 fn install_orca_linux >"$tmp/fns.sh"
 grep -q 'install_orca_linux() {' "$tmp/fns.sh" || fail "install_orca_linux not found in the rendered installer"
-fn install_linux_desktop | grep -Eq '^[[:space:]]+install_orca_linux$' ||
+grep -Eq '^[[:space:]]+install_orca_linux$' <<<"$(fn install_linux_desktop)" ||
     fail "install_linux_desktop does not call install_orca_linux"
 pass
 
@@ -133,10 +133,11 @@ du_sh="$repo_root/scripts/dotupgrade.sh"
 } >"$tmp/notes.sh"
 grep -q '^unmanaged_present() {' "$tmp/notes.sh" || fail "dotupgrade.sh: unmanaged_present() not found"
 grep -q '^orca_update_note() {' "$tmp/notes.sh" || fail "dotupgrade.sh: orca_update_note() not found"
-awk '/^case "\$\(uname -s\)" in/{f=1} f&&/^    Linux\)/{l=1} l{print} l&&/;;/{exit}' "$du_sh" | grep -Eq '^[[:space:]]+orca_update_note$' ||
+linux_branch="$(awk '/^case "\$\(uname -s\)" in/{f=1} f&&/^    Linux\)/{l=1} l{print} l&&/;;/{exit}' "$du_sh")"
+grep -Eq '^[[:space:]]+orca_update_note$' <<<"$linux_branch" ||
     fail "dotupgrade.sh: the Linux branch must call orca_update_note"
 mkdir -p "$tmp/ubin" "$tmp/uhome"
-for b in sed; do b_bin="$(command -v "$b")" && printf '#!/bin/sh\nexec "%s" "$@"\n' "$b_bin" >"$tmp/ubin/$b" && chmod +x "$tmp/ubin/$b"; done
+sed_bin="$(command -v sed)" && printf '#!/bin/sh\nexec "%s" "$@"\n' "$sed_bin" >"$tmp/ubin/sed" && chmod +x "$tmp/ubin/sed"
 notes() { HOME="$tmp/uhome" PATH="$tmp/ubin" "$BASH" -c '. "$1"; unmanaged_present; echo "|"; orca_update_note' _ "$tmp/notes.sh" 2>/dev/null; }
 printf '#!/bin/sh\n[ "$1" = -s ] && [ "$2" = orca-ide ]\n' >"$tmp/ubin/dpkg"; chmod +x "$tmp/ubin/dpkg"
 out="$(notes)"
@@ -147,7 +148,8 @@ out="$(notes)"
 [ "$(printf '%s' "${out#*|}" | tr -d '[:space:]')" = "" ] && pass || fail "dot upgrade: no Orca line when it is not installed (got: $out)"
 
 # The installer's already-installed line says the same thing, not just "already installed".
-INSTALLED=1 run amd64 | grep -Fq 'Orca already installed - it updates itself' && pass ||
+out="$(INSTALLED=1 run amd64)"
+grep -Fq 'Orca already installed - it updates itself' <<<"$out" && pass ||
     fail "installed: the installer must say Orca updates itself"
 
 finish

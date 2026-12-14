@@ -60,7 +60,7 @@ foreach ($case in $cases) {
 }
 PSEOF
     out="$(pwsh -NoProfile -File "$(winpath "$tmp/harness.ps1")" -SnippetPath "$(winpath "$tmp/snippet.ps1")" 2>&1 | tr -d '\r')"
-    expect() { printf '%s\n' "$out" | grep -Fxq "$1" || fail "PowerShell: expected '$1' (got: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-400))"; }
+    expect() { grep -Fxq "$1" <<<"$out" || fail "PowerShell: expected '$1' (got: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-400))"; }
     expect 'running-pending=StablyAI.Orca'
     expect 'running-not-pending='
     expect 'not-running-pending='
