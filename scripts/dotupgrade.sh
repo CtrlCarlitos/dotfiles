@@ -463,12 +463,23 @@ unmanaged_present() {
     local IFS=','
     printf '%s' "${names[*]}" | sed 's/,/, /g'
 }
+# Orca's .deb (orca-ide) is outside apt's repos too, but not unmanaged: Orca's own updater
+# downloads the next .deb and shows a `sudo apt install --reinstall` line for the user to
+# confirm (it leaves out -y on purpose). Re-running the installer would skip it, so it gets its
+# own line instead of the list above. tests/orca_linux_install_contract.sh executes it.
+orca_update_note() {
+    if dpkg -s orca-ide &>/dev/null; then
+        echo "  Note: Orca updates itself - when it offers an update, run the sudo apt command it shows."
+    fi
+    return 0
+}
 case "$(uname -s)" in
     Linux)
         unmanaged="$(unmanaged_present)"
         if [ -n "$unmanaged" ]; then
             echo "  Note: outside package managers (no auto-upgrade): $unmanaged - re-run the installer or upgrade manually if any lags."
         fi
+        orca_update_note
         ;;
     Darwin)
         echo "  Note: outside package managers (no auto-upgrade): ScreenRec, Antigravity 2.0 - re-run the installer or upgrade manually if any lags."

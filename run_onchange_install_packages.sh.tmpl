@@ -1351,6 +1351,48 @@ install_telegram_linux() {
     rm -rf "$WORK/telegram" "$WORK/telegram.tar.xz"
 }
 
+# Orca (https://github.com/stablyai/orca, the agent IDE for worktrees): no apt repository - the
+# .deb ships only as a GitHub release asset (orca-ide_<version>_<arch>.deb), amd64 and arm64.
+# The release JSON carries each asset's sha256 (the same check install_telegram_linux makes).
+# The Android app's releases are prereleases, so releases/latest is the desktop app.
+# Already installed: left alone - Orca's own updater fetches the next .deb and shows the
+# `sudo apt install --reinstall` line to confirm (dot upgrade says so: orca_update_note).
+# Behavior: tests/orca_linux_install_contract.sh.
+install_orca_linux() {
+    local api="${ORCA_RELEASE_API:-https://api.github.com/repos/stablyai/orca/releases/latest}"
+    local arch json asset url sum
+    if dpkg -s orca-ide &>/dev/null; then
+        info "Orca already installed - it updates itself: when it offers an update, run the sudo apt command it shows"
+        return 0
+    fi
+    arch="$(dpkg --print-architecture 2>/dev/null || true)"
+    case "$arch" in
+        amd64 | arm64) ;;
+        *) warn "Orca: no Linux build for ${arch:-this architecture} (amd64 and arm64 only) - skipping"; return 0 ;;
+    esac
+    info "Installing Orca (.deb from its GitHub release)..."
+    if ! command -v jq &>/dev/null; then
+        warn "Orca: jq unavailable to read the release - skipping"
+        return 0
+    fi
+    json="$(net_timeout 30 curl -fsSL "$api")" || { warn "Orca: could not read the latest release - skipping"; return 0; }
+    asset="$(printf '%s' "$json" | jq -r --arg arch "$arch" '[.assets[]? | select(.name | test("^orca-ide_.*_" + $arch + "\\.deb$"))][0] // empty | "\(.browser_download_url) \(.digest // "")"')"
+    url="${asset%% *}"
+    sum="${asset#* }"; sum="${sum#sha256:}"
+    if [ -z "$url" ] || [ "${#sum}" != 64 ]; then
+        warn "Orca: the release has no $arch .deb with a sha256 to check - skipping"
+        return 0
+    fi
+    if ! net_timeout 300 curl -fsSL -o "$WORK/orca-ide.deb" "$url"; then
+        warn "Orca download failed or timed out - skipping"
+    elif [ "$(sha256sum "$WORK/orca-ide.deb" | cut -d' ' -f1)" != "$sum" ]; then
+        warn "Orca: the download does not match its published sha256 - not installed"
+    else
+        $SUDO apt install -y "$WORK/orca-ide.deb" || warn "Orca install failed"
+    fi
+    rm -f "$WORK/orca-ide.deb"
+}
+
 install_linux_desktop() {
     info "Installing Linux Desktop Apps..."
 
@@ -1567,6 +1609,9 @@ install_linux_desktop() {
             warn "Could not determine latest Handy version - skipping"
         fi
     fi
+
+    # 6. Orca (agent IDE) - GitHub release .deb, sha256-checked (install_orca_linux above).
+    install_orca_linux
 
 }
 

@@ -190,6 +190,17 @@ if ($skipPackageSweeps) {
             Write-Host "  Claude Desktop $claudeDesktopPendingVersion held out of this sweep - a claude.exe is running and its installer closes every claude.exe (Claude Code sessions included). Close them and re-run to take it." -ForegroundColor Yellow
         }
     }
+    # Orca (StablyAI.Orca): its installer closes every Orca.exe, and with it every terminal and
+    # agent session Orca hosts - this shell too, when `dot upgrade` runs in an Orca terminal, so
+    # no ancestry exclusion here. Orca updates itself; while it runs it waits for the next run.
+    # tests/dotupgrade_orca_hold_contract.sh executes this block.
+    if (@(Get-Process -Name 'Orca' -ErrorAction SilentlyContinue).Count -gt 0) {
+        $orcaPendingVersion = Get-WingetPackageUpgrade -Id 'StablyAI.Orca'
+        if ($orcaPendingVersion) {
+            $wingetHold += 'StablyAI.Orca'
+            Write-Host "  Orca $orcaPendingVersion held out of this sweep - Orca is running and its installer closes it, with every terminal and agent session in it. Let Orca update itself, or close it and re-run." -ForegroundColor Yellow
+        }
+    }
     $null = Invoke-WingetUpgradeAll -RunningNote $wingetRunningNote -HoldId $wingetHold   # it prints its own summary and warnings
 } else {
     Write-Host "  winget not found - skipping winget packages." -ForegroundColor Yellow
