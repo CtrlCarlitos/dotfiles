@@ -587,6 +587,18 @@ catalog:
         nothing to pre-seed: for Spanish + English pick a Whisper model after
         install (Parakeet is English-only) - Large for accuracy, Turbo for speed.
         apt: GitHub release .deb by procedure.
+    - id: orca
+      group: dev_desktop
+      cask: stablyai/orca/orca
+      winget: StablyAI.Orca
+      note: >-
+        Agent IDE: parallel coding agents, one git worktree each
+        (github.com/stablyai/orca). cask: Stably's own tap - Homebrew's
+        `orca` cask is Plotly's unrelated chart exporter. apt: GitHub release
+        .deb (orca-ide, amd64/arm64), sha256-checked, by procedure; Orca
+        updates it itself (it shows a sudo apt line to confirm). Windows:
+        per-user installer, so no --scope machine; dot upgrade holds it while
+        Orca runs (its installer closes Orca and every terminal in it).
     - id: google-chrome
       group: dev_desktop
       cask: google-chrome
