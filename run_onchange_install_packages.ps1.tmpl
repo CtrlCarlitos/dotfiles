@@ -1429,7 +1429,7 @@ Add-DotTimingMark -Name 'fonts'
 {{- if $fonts }}
 if ($wtSettings) {
     try {
-        $wtJson = ConvertFrom-JsonC (Get-Content $wtSettings -Raw)
+        $wtJson = ConvertFrom-JsonC (Get-Content $wtSettings -Raw -Encoding UTF8)
         # StrictMode-safe: probe PSObject.Properties, never dot into a name that may be missing.
         # modify_settings.json leaves profiles.defaults.font out until the Meslo files exist, so
         # on a fresh install the font is absent here, and `$x.font` threw PropertyNotFoundStrict
@@ -1637,7 +1637,7 @@ if (-not $vsApply) {
     }
 } else {
     try {
-        $vsJson = ConvertFrom-JsonC (Get-Content $vscodeSettings -Raw)
+        $vsJson = ConvertFrom-JsonC (Get-Content $vscodeSettings -Raw -Encoding UTF8)
         $vsChanged = 0
         # Named, not counted (twin of the .sh): "5 change(s)" alone could not say they were #344's font keys.
         $vsChangedKeys = @()
@@ -2013,7 +2013,7 @@ if ($agyWantServers.Count -gt 0) {
         New-Item -ItemType Directory -Force -Path (Split-Path $agyGlobalMcp) | Out-Null
         $agyCfg = $null
         if ((Test-Path $agyGlobalMcp) -and ((Get-Item $agyGlobalMcp).Length -gt 0)) {
-            try { $agyCfg = Get-Content $agyGlobalMcp -Raw | ConvertFrom-Json } catch {
+            try { $agyCfg = Get-Content $agyGlobalMcp -Raw -Encoding UTF8 | ConvertFrom-Json } catch {
                 throw "existing agy mcp_config.json is not valid JSON - leaving it untouched"
             }
         }
@@ -2244,7 +2244,10 @@ function Set-ClaudeAttribution {
     try {
         New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
         if (Test-Path $settings) {
-            $contents = Get-Content -Raw -LiteralPath $settings
+            # -Encoding UTF8 is load-bearing (#527): Windows PowerShell 5.1 reads a
+            # BOM-less file as ANSI, and the UTF-8 write-back below then adds one
+            # more layer of mojibake to every non-ASCII character on each run.
+            $contents = Get-Content -Raw -Encoding UTF8 -LiteralPath $settings
             $claudeSettings = if ([string]::IsNullOrWhiteSpace($contents)) {
                 [pscustomobject]@{}
             } else {
