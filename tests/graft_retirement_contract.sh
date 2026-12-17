@@ -78,7 +78,8 @@ EOF2
     printf '{"mcpServers":{"graft":{"command":"npx","args":["-y","@nanonets/graft","mcp"]}}}\n' >"$h/.mcp.json"
 }
 assert_scope_mixed() {
-    local label="$1" h="$2" l="$h/.claude/settings.local.json"
+    local label="$1" h="$2" l
+    l="$h/.claude/settings.local.json"
     [ "$(jq -c '.hooks | keys' "$l")" = '["UserPromptSubmit"]' ] || fail "$label: settings.local.json: an event holding only graft's hook must go ($(jq -c .hooks "$l"))"
     [ "$(jq -r '.hooks.UserPromptSubmit | length' "$l")" = 1 ] || fail "$label: settings.local.json: only graft's hook entry goes"
     [ "$(jq -r '.hooks.UserPromptSubmit[0].hooks[0].command' "$l")" = "$other_hook_cmd" ] || fail "$label: settings.local.json: the user's hook must survive"
