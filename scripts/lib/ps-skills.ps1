@@ -605,7 +605,7 @@ function Edit-GraftProjectMcp {
 # Remove the <!-- graft:start --> ... <!-- graft:end --> block `graft init` appends to an
 # AGENTS.md. The file is deleted when only whitespace is left. Read as UTF-8 explicitly (#527:
 # Windows PowerShell 5.1 Get-Content would read BOM-less UTF-8 as ANSI) and written BOM-less.
-function Remove-GraftInstructionBlock {
+function Edit-GraftInstructionBlock {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
     try {
@@ -677,7 +677,7 @@ function Invoke-GraftRetirement {
                 $disabledChanged = Edit-GraftDisabledMcp $r
                 $hooksChanged -or $otherChanged -or $disabledChanged
             }) { $done.Add('Claude-local-settings') }
-        if (Remove-GraftInstructionBlock -Path (Join-Path $userHome 'AGENTS.md')) { $done.Add('AGENTS.md') }
+        if (Edit-GraftInstructionBlock -Path (Join-Path $userHome 'AGENTS.md')) { $done.Add('AGENTS.md') }
         if (Edit-GraftJsonFile -Path (Join-Path $userHome '.mcp.json') -DeleteWhenEmpty -Edit { param($r) Edit-GraftProjectMcp $r }) { $done.Add('project-MCP') }
         if (Edit-GraftJsonFile -Path (Join-Path $userHome '.codex\hooks.json') -Edit { param($r) Edit-GraftHookEntry $r }) { $done.Add('Codex-hooks') }
 
