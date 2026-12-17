@@ -34,6 +34,73 @@ for f in run_onchange_install_packages.sh.tmpl run_onchange_install_packages.ps1
     forbid "$repo_root/$f" 'graft upgrade'
 done
 
+# Home as a graft project (`graft init` in ~, issue #529): its project-local Claude settings sit
+# in ~/.claude beside the user-level ones, and graft wrote ~/AGENTS.md and ~/.mcp.json too. The
+# helpers the hooks call are removed, so leaving the hooks behind breaks every prompt.
+#   mixed home: other content beside graft's parts - only graft's parts go (the em dash, written
+#               as UTF-8 bytes, must come back byte-identical: #527, PS 5.1 reads ANSI by default)
+#   solo home:  graft's parts are all there is - the files go
+emdash="$(printf '\342\200\224')"
+graft_hook_cmd='node \"${CLAUDE_PROJECT_DIR:-.}/.claude/helpers/graft-hooks.cjs\" prompt'
+other_hook_cmd='tool hook claude'
+make_scope_mixed() {
+    local h="$1"
+    mkdir -p "$h/.claude"
+    cat >"$h/.claude/settings.local.json" <<EOF2
+{
+  "note": "keep $emdash me",
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "$graft_hook_cmd" } ] },
+      { "hooks": [ { "type": "command", "command": "$other_hook_cmd" } ] }
+    ],
+    "Stop": [ { "hooks": [ { "type": "command", "command": "$graft_hook_cmd" } ] } ]
+  },
+  "statusLine": { "type": "command", "command": "node graft-statusline.cjs" },
+  "subagentStatusLine": { "type": "command", "command": "node graft-statusline.cjs" },
+  "disabledMcpjsonServers": ["graft", "other"]
+}
+EOF2
+    printf '# My notes %s\n\nkeep this line\n\n<!-- graft:start -->\n## Graft\nuse graft ask\n<!-- graft:end -->\n' "$emdash" >"$h/AGENTS.md"
+    printf '{"mcpServers":{"graft":{"command":"npx","args":["-y","@nanonets/graft","mcp"]},"mine":{"command":"mine","args":["x"]}},"extra":"%s"}\n' "$emdash" >"$h/.mcp.json"
+}
+make_scope_solo() {
+    local h="$1"
+    mkdir -p "$h/.claude"
+    cat >"$h/.claude/settings.local.json" <<EOF2
+{
+  "hooks": { "SessionStart": [ { "hooks": [ { "type": "command", "command": "$graft_hook_cmd" } ] } ] },
+  "statusLine": { "type": "command", "command": "node graft-statusline.cjs" },
+  "disabledMcpjsonServers": ["graft"]
+}
+EOF2
+    printf '<!-- graft:start -->\nonly graft\n<!-- graft:end -->\n' >"$h/AGENTS.md"
+    printf '{"mcpServers":{"graft":{"command":"npx","args":["-y","@nanonets/graft","mcp"]}}}\n' >"$h/.mcp.json"
+}
+assert_scope_mixed() {
+    local label="$1" h="$2" l="$h/.claude/settings.local.json"
+    [ "$(jq -c '.hooks | keys' "$l")" = '["UserPromptSubmit"]' ] || fail "$label: settings.local.json: an event holding only graft's hook must go ($(jq -c .hooks "$l"))"
+    [ "$(jq -r '.hooks.UserPromptSubmit | length' "$l")" = 1 ] || fail "$label: settings.local.json: only graft's hook entry goes"
+    [ "$(jq -r '.hooks.UserPromptSubmit[0].hooks[0].command' "$l")" = "$other_hook_cmd" ] || fail "$label: settings.local.json: the user's hook must survive"
+    [ "$(jq -r 'has("statusLine") or has("subagentStatusLine")' "$l")" = false ] || fail "$label: settings.local.json: graft's statusLines must go"
+    [ "$(jq -c '.disabledMcpjsonServers' "$l")" = '["other"]' ] || fail "$label: settings.local.json: only graft leaves disabledMcpjsonServers ($(jq -c . "$l"))"
+    [ "$(jq -r '.note' "$l")" = "keep $emdash me" ] || fail "$label: settings.local.json: other content (UTF-8) must survive byte-for-byte"
+    [ "$(cat "$h/AGENTS.md")" = "$(printf '# My notes %s\n\nkeep this line' "$emdash")" ] || fail "$label: AGENTS.md: only the graft block goes ($(cat "$h/AGENTS.md"))"
+    [ "$(jq -c '.mcpServers | keys' "$h/.mcp.json")" = '["mine"]' ] || fail "$label: .mcp.json: only mcpServers.graft goes"
+    [ "$(jq -r '.extra' "$h/.mcp.json")" = "$emdash" ] || fail "$label: .mcp.json: other content (UTF-8) must survive"
+    for f in .claude/settings.local.json .mcp.json; do
+        [ "$(head -c3 "$h/$f" | od -An -tx1 | tr -d ' \n')" != 'efbbbf' ] || fail "$label: $f must be written without a BOM"
+    done
+    pass
+}
+assert_scope_solo() {
+    local label="$1" h="$2"
+    for f in .claude/settings.local.json AGENTS.md .mcp.json; do
+        [ ! -e "$h/$f" ] || fail "$label: ~/$f held only graft's parts and must be deleted"
+    done
+    pass
+}
+
 # fixture(home): graft wiring beside the user's own entries in every file it touches.
 make_home() {
     local h="$1"
@@ -82,6 +149,7 @@ EOF
     # a skill of the user's that happens to live in a dir called graft
     printf -- '---\nname: graft-notes\ndescription: mine\n---\n' >"$h/.agents/skills/graft/SKILL.md"
     printf '{}\n' >"$h/.graft/telemetry.json"
+    make_scope_mixed "$h"
 }
 
 make_prefix() { # the global npm prefix, with graft installed in it
@@ -109,6 +177,7 @@ assert_home() {
     for p in .claude/helpers/graft-hooks.cjs .claude/helpers/graft-statusline.cjs .codex/hooks/graft .claude/skills/graft .gemini/skills/graft .graft; do
         [ ! -e "$h/$p" ] || fail "$label: $p must be removed"
     done
+    assert_scope_mixed "$label" "$h"
     [ -f "$h/.claude/helpers/mine.cjs" ] || fail "$label: a helper that is not graft's must survive"
     [ -f "$h/.agents/skills/graft/SKILL.md" ] || fail "$label: a skill dir named graft whose SKILL.md is not graft's must survive"
     pass
@@ -192,6 +261,11 @@ make_home "$home2"; make_prefix "$prefix2"
 if out="$(run_sh "$home2" "$prefix2" "$bin:$syspath" NPM_FAIL=1)"; then pass; else fail "bash: a failed uninstall must not fail the run"; fi
 printf '%s\n' "$out" | grep -Fq 'Could not uninstall Graft' || fail "bash: a failed uninstall must warn (got: $out)"
 [ -d "$home2/.graft" ] || fail "bash: ~/.graft must stay while the package is still installed"
+# home-scope files that hold only graft's parts are deleted
+solo="$tmp/home-sh-solo"; mkdir -p "$solo"; make_scope_solo "$solo"
+out="$(run_sh "$solo" "$prefix" "$nograft:$syspath")"
+assert_scope_solo bash "$solo"
+printf '%s\n' "$out" | grep -Fq 'Claude-local-settings' || fail "bash: the retirement line must name the local settings (got: $out)"
 # lookalikes
 look="$tmp/home-sh-look"; make_lookalike_home "$look"
 run_sh "$look" "$prefix" "$nograft:$syspath" >/dev/null
@@ -199,11 +273,11 @@ assert_lookalike bash "$look"
 
 # --- PowerShell twin -----------------------------------------------------------------------
 ps_twin() { # $1 = label, $2 = interpreter command
-    local label="$1" interp="$2" h p lh
-    h="$tmp/home-$label"; p="$tmp/prefix-$label"; lh="$tmp/home-$label-look"
-    make_home "$h"; make_prefix "$p"; make_lookalike_home "$lh"
+    local label="$1" interp="$2" h p lh sl
+    h="$tmp/home-$label"; p="$tmp/prefix-$label"; lh="$tmp/home-$label-look"; sl="$tmp/home-$label-solo"
+    make_home "$h"; make_prefix "$p"; make_lookalike_home "$lh"; mkdir -p "$sl"; make_scope_solo "$sl"
     cat >"$tmp/harness.ps1" <<'PSEOF'
-param([string]$Lib, [string]$UserDir, [string]$Root, [string]$Log, [string]$Look)
+param([string]$Lib, [string]$UserDir, [string]$Root, [string]$Log, [string]$Look, [string]$Solo)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . $Lib
@@ -223,6 +297,8 @@ $first = (Invoke-GraftRetirement 6>&1 | Out-String).Trim()
 $second = (Invoke-GraftRetirement 6>&1 | Out-String).Trim()
 Write-Output ('first=' + $first)
 Write-Output ('second=[' + $second + ']')
+$env:USERPROFILE = $Solo
+Invoke-GraftRetirement 6>&1 | Out-Null
 $env:USERPROFILE = $Look
 Remove-Item Function:\graft
 $look = (Invoke-GraftRetirement 6>&1 | Out-String).Trim()
@@ -230,10 +306,11 @@ Write-Output ('look=[' + $look + ']')
 PSEOF
     : >"$tmp/stub.log"
     out="$($interp -File "$(winpath "$tmp/harness.ps1")" -Lib "$(winpath "$repo_root/scripts/lib/ps-skills.ps1")" \
-        -UserDir "$(winpath "$h")" -Root "$(winpath "$p/node_modules")" -Log "$(winpath "$tmp/stub.log")" -Look "$(winpath "$lh")" 2>&1 | tr -d '\r')" ||
+        -UserDir "$(winpath "$h")" -Root "$(winpath "$p/node_modules")" -Log "$(winpath "$tmp/stub.log")" -Look "$(winpath "$lh")" -Solo "$(winpath "$sl")" 2>&1 | tr -d '\r')" ||
         fail "$label: the harness failed: $out"
     assert_home "$label" "$h"
     assert_lookalike "$label" "$lh"
+    assert_scope_solo "$label" "$sl"
     [ ! -d "$p/node_modules/@nanonets/graft" ] || fail "$label: the npm package must be uninstalled"
     grep -Fq 'npm uninstall -g @nanonets/graft' "$tmp/stub.log" || fail "$label: npm uninstall -g @nanonets/graft must run (log: $(tr -d '\r' <"$tmp/stub.log" | tr '\n' '|'))"
     tr -d '\r' <"$tmp/stub.log" | grep -Fxq 'codex mcp remove graft' || fail "$label: Codex's graft MCP entry must be removed through the codex CLI"

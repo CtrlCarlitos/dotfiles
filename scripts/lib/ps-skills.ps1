@@ -577,10 +577,61 @@ function Edit-GraftClaudeSetting {
     return $changed
 }
 
+# Home-scope leftovers (a project rooted at ~ puts its project-local files beside the user-level
+# ones): drop "graft" from disabledMcpjsonServers (the key goes when that empties it) and, in a
+# .mcp.json, mcpServers.graft when it runs graft (the map goes when that empties it). True if changed.
+function Edit-GraftDisabledMcp {
+    param($Root)
+    $prop = $Root.PSObject.Properties['disabledMcpjsonServers']
+    if ($null -eq $prop -or $null -eq $prop.Value) { return $false }
+    $all = @($prop.Value)
+    $keep = @($all | Where-Object { "$_" -ne 'graft' })
+    if ($keep.Count -eq $all.Count) { return $false }
+    if ($keep.Count -eq 0) { $Root.PSObject.Properties.Remove('disabledMcpjsonServers') } else { $prop.Value = $keep }
+    return $true
+}
+
+function Edit-GraftProjectMcp {
+    param($Root)
+    $map = $Root.PSObject.Properties['mcpServers']
+    if ($null -eq $map -or $map.Value -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+    $entry = $map.Value.PSObject.Properties['graft']
+    if ($null -eq $entry -or -not (Test-GraftJsonEntry $entry.Value)) { return $false }
+    $map.Value.PSObject.Properties.Remove('graft')
+    if (@($map.Value.PSObject.Properties).Count -eq 0) { $Root.PSObject.Properties.Remove('mcpServers') }
+    return $true
+}
+
+# Remove the <!-- graft:start --> ... <!-- graft:end --> block `graft init` appends to an
+# AGENTS.md. The file is deleted when only whitespace is left. Read as UTF-8 explicitly (#527:
+# Windows PowerShell 5.1 Get-Content would read BOM-less UTF-8 as ANSI) and written BOM-less.
+function Remove-GraftInstructionBlock {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    try {
+        $raw = [IO.File]::ReadAllText($Path)
+        if ($raw -notmatch '<!-- graft:start -->' -or $raw -notmatch '<!-- graft:end -->') { return $false }
+        $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $kept = New-Object System.Collections.Generic.List[string]
+        $inside = $false
+        foreach ($line in ($raw -split '\r?\n')) {
+            if (-not $inside -and $line -match '<!-- graft:start -->') { $inside = $true }
+            if (-not $inside) { $kept.Add($line) }
+            if ($inside -and $line -match '<!-- graft:end -->') { $inside = $false }
+        }
+        if ($inside) { return $false }
+        while ($kept.Count -gt 0 -and [string]::IsNullOrWhiteSpace($kept[$kept.Count - 1])) { $kept.RemoveAt($kept.Count - 1) }
+        if ($kept.Count -eq 0) { Remove-Item -LiteralPath $Path -Force; return $true }
+        [IO.File]::WriteAllText($Path, (($kept -join $nl) + $nl), (New-Object System.Text.UTF8Encoding($false)))
+        return $true
+    } catch { return $false }
+}
+
 # Parse a JSON file that mentions graft, let $Edit change the object (it returns True when it
 # did), and write it back BOM-less only then. An unreadable or unparsable file is left alone.
+# With -DeleteWhenEmpty a file left with no keys at all is removed instead of written as {}.
 function Edit-GraftJsonFile {
-    param([string]$Path, [scriptblock]$Edit)
+    param([string]$Path, [scriptblock]$Edit, [switch]$DeleteWhenEmpty)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
     try {
         $raw = [IO.File]::ReadAllText($Path)
@@ -588,6 +639,7 @@ function Edit-GraftJsonFile {
         $root = $raw | ConvertFrom-Json
         if ($root -isnot [System.Management.Automation.PSCustomObject]) { return $false }
         if (-not (& $Edit $root)) { return $false }
+        if ($DeleteWhenEmpty -and @($root.PSObject.Properties).Count -eq 0) { Remove-Item -LiteralPath $Path -Force; return $true }
         [IO.File]::WriteAllText($Path, ($root | ConvertTo-Json -Depth 32), (New-Object System.Text.UTF8Encoding($false)))
         return $true
     } catch { return $false }
@@ -617,6 +669,16 @@ function Invoke-GraftRetirement {
                 $otherChanged = Edit-GraftClaudeSetting $r
                 $hooksChanged -or $otherChanged
             }) { $done.Add('Claude-hooks') }
+        # Home as a graft project: its project-local files sit beside the user-level ones.
+        if (Edit-GraftJsonFile -Path (Join-Path $userHome '.claude\settings.local.json') -DeleteWhenEmpty -Edit {
+                param($r)
+                $hooksChanged = Edit-GraftHookEntry $r
+                $otherChanged = Edit-GraftClaudeSetting $r
+                $disabledChanged = Edit-GraftDisabledMcp $r
+                $hooksChanged -or $otherChanged -or $disabledChanged
+            }) { $done.Add('Claude-local-settings') }
+        if (Remove-GraftInstructionBlock -Path (Join-Path $userHome 'AGENTS.md')) { $done.Add('AGENTS.md') }
+        if (Edit-GraftJsonFile -Path (Join-Path $userHome '.mcp.json') -DeleteWhenEmpty -Edit { param($r) Edit-GraftProjectMcp $r }) { $done.Add('project-MCP') }
         if (Edit-GraftJsonFile -Path (Join-Path $userHome '.codex\hooks.json') -Edit { param($r) Edit-GraftHookEntry $r }) { $done.Add('Codex-hooks') }
 
         $codexToml = Join-Path $userHome '.codex\config.toml'
