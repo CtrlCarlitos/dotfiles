@@ -728,6 +728,12 @@ apt_lock_preflight() {
 #     looked for in the prefix graft actually lives in (a ~/.local or nvm
 #     install, not only npm's default), with npm-sudo (the installer's
 #     decision) only when that prefix is not writable.
+#   - the same wiring when HOME itself was the project (`graft init` in ~):
+#     ~/.claude/settings.local.json (graft's hooks, statusLines and
+#     "graft" in disabledMcpjsonServers; the file goes if that leaves {}),
+#     ~/AGENTS.md (the <!-- graft:start --> ... <!-- graft:end --> block; the
+#     file goes if only whitespace is left) and ~/.mcp.json (mcpServers.graft
+#     when it runs graft; the file goes if that leaves no keys).
 # Repos you ran `graft init` in keep their own graft/ directory and wiring.
 #
 # Quiet when there is nothing to do; best effort, never fails the run. The
@@ -735,12 +741,32 @@ apt_lock_preflight() {
 # mentions graft at all.
 #-------------------------------------------------------------------------------
 _graft_json_edit() {
-    local file="$1" filter="$2" tmp
+    local file="$1" filter="$2" delete_empty="${3:-}" tmp
     [ -f "$file" ] && grep -q graft "$file" 2>/dev/null || return 1
     tmp="$file.tmp.$$"
     if jq -b "$filter" "$file" >"$tmp" 2>/dev/null &&
         [ "$(jq -b -cS . "$file" 2>/dev/null)" != "$(jq -b -cS . "$tmp" 2>/dev/null)" ]; then
-        mv "$tmp" "$file"
+        # A file graft's removal leaves with no keys at all was graft's alone.
+        if [ -n "$delete_empty" ] && jq -e '. == {}' "$tmp" >/dev/null 2>&1; then rm -f "$tmp" "$file"; else mv "$tmp" "$file"; fi
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# Remove the <!-- graft:start --> ... <!-- graft:end --> block `graft init` appends to an
+# AGENTS.md, plus the blank lines it leaves at the end; delete the file when nothing else is left.
+_graft_instruction_block_remove() {
+    local file="$1" tmp
+    [ -f "$file" ] && grep -q '<!-- graft:start -->' "$file" 2>/dev/null && grep -q '<!-- graft:end -->' "$file" 2>/dev/null || return 1
+    tmp="$file.tmp.$$"
+    if awk '
+        !inside && /<!-- graft:start -->/ { inside = 1 }
+        !inside { if ($0 ~ /^[ \t\r]*$/) { blank = blank $0 "\n" } else { printf "%s%s\n", blank, $0; blank = "" } }
+        inside && /<!-- graft:end -->/ { inside = 0 }
+        END { if (inside) exit 1 }
+    ' "$file" >"$tmp" 2>/dev/null; then
+        if [ -s "$tmp" ]; then mv "$tmp" "$file"; else rm -f "$tmp" "$file"; fi
         return 0
     fi
     rm -f "$tmp"
@@ -769,6 +795,12 @@ graft_retire() {
             then .footerLinksRegexes |= map(select(tostring | contains("graft/") | not))
             else . end'
 
+    # shellcheck disable=SC2016 # jq filter, not shell.
+    local local_filter="$claude_filter"'
+        | if (.disabledMcpjsonServers | type) == "array" and (.disabledMcpjsonServers | index("graft")) != null
+            then .disabledMcpjsonServers -= ["graft"] | if .disabledMcpjsonServers == [] then del(.disabledMcpjsonServers) else . end
+            else . end'
+
     if command -v jq &>/dev/null; then
         _graft_json_edit "$HOME/.config/opencode/opencode.json" \
             "$is_graft"' if (.mcp.graft? // null) != null and (.mcp.graft | is_graft) then del(.mcp.graft) else . end' &&
@@ -777,6 +809,11 @@ graft_retire() {
             "$is_graft"' if (.mcpServers.graft? // null) != null and (.mcpServers.graft | is_graft) then del(.mcpServers.graft) else . end' &&
             done_list="$done_list agy-MCP"
         _graft_json_edit "$HOME/.claude/settings.json" "$claude_filter" && done_list="$done_list Claude-hooks"
+        _graft_json_edit "$HOME/.claude/settings.local.json" "$local_filter" delete && done_list="$done_list Claude-local-settings"
+        # shellcheck disable=SC2016
+        _graft_json_edit "$HOME/.mcp.json" "$is_graft"' if (.mcpServers.graft? // null) != null and (.mcpServers.graft | is_graft)
+            then del(.mcpServers.graft) | if .mcpServers == {} then del(.mcpServers) else . end else . end' delete &&
+            done_list="$done_list project-MCP"
         _graft_json_edit "$HOME/.codex/hooks.json" "$hooks_filter" && done_list="$done_list Codex-hooks"
     fi
     if command -v codex &>/dev/null && grep -Eq '^\[mcp_servers\.graft\]' "$HOME/.codex/config.toml" 2>/dev/null; then
@@ -785,6 +822,7 @@ graft_retire() {
     if command -v claude &>/dev/null && grep -Eq '@nanonets/graft|"command": *"graft"' "$HOME/.claude.json" 2>/dev/null; then
         net_timeout 60 claude mcp remove graft -s user </dev/null >/dev/null 2>&1 && done_list="$done_list Claude-MCP"
     fi
+    _graft_instruction_block_remove "$HOME/AGENTS.md" && done_list="$done_list AGENTS.md"
     for skill in "$HOME/.claude/skills/graft" "$HOME/.agents/skills/graft" \
         "$HOME/.gemini/skills/graft" "$HOME/.gemini/antigravity-cli/skills/graft"; do
         if grep -Eq '^name:[[:space:]]*graft[[:space:]]*$' "$skill/SKILL.md" 2>/dev/null; then
