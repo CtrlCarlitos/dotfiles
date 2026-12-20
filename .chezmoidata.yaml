@@ -102,7 +102,7 @@ versions:
   android_commandlinetools_sha256_linux: "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
   android_commandlinetools_sha256_mac_x86_64: "c5a6378ab5cf7e0d5701921405115befff13e9ff7417fb588389338f8bd050f3"
   android_commandlinetools_sha256_mac_arm64: "835b62a26162b229b441d1f6d4680383815a270809eb33522c0d480fa5002c4e"
-  antigravity_hub: "2.40.0-5902526466359296"
+  antigravity_hub: "2.42.0-6194469217894400"
   gum: "2.0.1"
   powershell: "7.7.1"
   # Pinned rather than read from the release's own hashes.sha256: that file is
@@ -114,8 +114,8 @@ versions:
   powershell_sha256_arm64: "e406d329edfec0a7c14b97acfce69c58365a4c709c8b682f1b4f71c0988d8ea1"
   claude_install_sh: "https://claude.ai/install.sh"
   claude_install_ps1: "https://claude.ai/install.ps1"
-  maestro_version: "2.13.0"
-  maestro_sha256: "ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff"
+  maestro_version: "2.14.0"
+  maestro_sha256: "8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500"
   # lychee and vale: Linux release tarballs for the modern_cli docs tooling (no apt
   # package). Rendered into run_onchange_install_packages.sh.tmpl, followed by
   # `dot upgrade` (release_tool_pin_sync), moved by scripts/update-versions.sh
@@ -123,9 +123,9 @@ versions:
   lychee_version: "0.24.2"
   lychee_sha256_x86_64: "1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a"
   lychee_sha256_aarch64: "91a7bd65685da41b90ccb9bc867a3d649a7818042dae04ff405e55a25bddee4c"
-  vale_version: "3.31.0"
-  vale_sha256_x86_64: "78a1eb4c3ba135e90867cad31d4c3833aa14fb996a1ac1c8c15b1bdadf95c407"
-  vale_sha256_aarch64: "629043e627a97d05001d1a81bf5dde2b8aa338428d126b233c070273a4f61be0"
+  vale_version: "3.32.0"
+  vale_sha256_x86_64: "2ef171fe912ba94b3d0c41460920140484704c78d5fcb21207b7279938124252"
+  vale_sha256_aarch64: "5c51964e2cdac552a960603a66f08a9bc117843761dbafc579aa701390bfe7f3"
   # The Linux full-install check must not depend on GitHub's unauthenticated
   # releases API. Pin the exact asset and verify it before installation.
   lazygit_version: "0.66.2"
