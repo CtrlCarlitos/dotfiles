@@ -7,6 +7,9 @@ agent_pid=''
 trap '[ -z "$agent_pid" ] || kill "$agent_pid"; rm -rf "$tmp"' EXIT
 export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config"
 export GIT_CONFIG_GLOBAL="$HOME/.gitconfig" GIT_CONFIG_NOSYSTEM=1
+# Config from the environment outranks both: an agent session signs with the bot's key that way
+# (GIT_CONFIG_COUNT, #526), a key this HOME does not have.
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
 mkdir -p "$HOME/.local/bin" "$HOME/.local/lib" "$tmp/keys" "$tmp/project"
 export PATH="$HOME/.local/bin:$PATH"
 eval "$(ssh-agent -s)" >/dev/null
