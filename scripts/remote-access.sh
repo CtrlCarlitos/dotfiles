@@ -18,8 +18,9 @@ usage: remote-access.sh <subcommand> [args]
 
 dot remote - personal remote access plumbing (#165). Tailscale provides
 connectivity; SSH/RDP provide remote access; tmux provides session
-persistence. Cloudflare Tunnel is the optional browser path, only behind
-Cloudflare Access.
+persistence. Cloudflare Tunnel is the optional browser path: behind
+Cloudflare Access, or declared public for a site preview (never an agent
+backend).
 
 subcommands:
   setup             idempotently configure this host's remote-access plumbing
@@ -33,6 +34,10 @@ subcommands:
   ssh-shell         point sshd's login shell at the newest PowerShell 7+ (Windows host only)
   tunnel render     write the machine-local cloudflared config.yml
   tunnel validate   validate the local cloudflared config.yml
+  tunnel add NAME --hostname HOST --service URL (--public [--origin-down] | --access-team T --access-aud A)
+                    declare one hostname, create its DNS record, re-render
+  tunnel remove NAME
+                    delete the hostname's DNS record and its entry, re-render
 
 Config: [data.remote_access] in your machine-local chezmoi config.
 Manual provider steps are never automated by this script.
@@ -46,6 +51,8 @@ ra_die() {
 
 cmd_tunnel_render()   { ra_tunnel_render; }
 cmd_tunnel_validate() { ra_tunnel_validate; }
+cmd_tunnel_add()      { ra_tunnel_add ${1+"$@"}; }
+cmd_tunnel_remove()   { ra_tunnel_remove ${1+"$@"}; }
 
 cmd_wsl_reconcile() {
     # The :2222 portproxy rule lives on the Windows host (wsl.exe +
@@ -406,6 +413,10 @@ ra_status_cloudflare() {
     else
         ra_fail "cloudflared: tunnel config invalid (${cfg}) (fix: dot remote tunnel render)"
     fi
+    # Every entry is declared public or Access-protected, never neither (#541).
+    if [ -n "$(ra_cfg_keys tunnel.ingress)" ]; then
+        ra_tunnel_py check || true
+    fi
     return 0
 }
 
@@ -566,6 +577,100 @@ ra_tunnel_validate() {
         return 0
     fi
     return 1
+}
+
+# ---------------------------------------------------------------------------
+# tunnel add/remove (#541) - one command per hostname. scripts/remote_tunnel.py
+# owns what both twins must do alike: the exposure rule (public or
+# Access-protected, never neither), the chezmoi.toml edit and the DNS record
+# delete through the token cloudflared keeps in cert.pem. This side runs
+# cloudflared and re-renders. A second add of the same entry changes nothing:
+# no TOML write, no DNS call (unless its record is missing), no render.
+# ---------------------------------------------------------------------------
+
+# ra_tunnel_py ACTION ARGS...: run the helper on the effective data and print
+# its OK/WARN/FAIL lines with the doctor's markers; returns the helper's exit.
+ra_tunnel_py() {
+    local script_dir out rc=0 kind text python
+    script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+    python="$(command -v python3 || command -v python || true)"
+    [ -n "$python" ] || { ra_fail 'tunnel: python3 is required'; return 1; }
+    out="$(ra_data_json | "$python" "$script_dir/remote_tunnel.py" "$@")" || rc=$?
+    while IFS="$(printf '\t')" read -r kind text; do
+        case "$kind" in
+            OK)   ra_ok "$text" ;;
+            WARN) ra_warn "$text" ;;
+            FAIL) ra_fail "$text" ;;
+            "")   ;;
+            *)    printf '%s\n' "$kind${text:+ $text}" ;;
+        esac
+    done <<EOF
+$out
+EOF
+    return "$rc"
+}
+
+ra_chezmoi_config_path() {
+    local config
+    config="$(chezmoi execute-template '{{ .chezmoi.configFile }}')" || return 1
+    [ -n "$config" ] || ra_die 'cannot resolve the local chezmoi config path'
+    printf '%s' "$config"
+}
+
+# ra_tunnel_service_note: a registered connector reads its own copy of the
+# config, so a changed ingress reaches it only through the service step.
+ra_tunnel_service_note() {
+    command -v systemctl >/dev/null 2>&1 || return 0
+    grep -q '^cloudflared' <<<"$(systemctl list-unit-files cloudflared.service 2>/dev/null || true)" || return 0
+    ra_warn 'cloudflared service: registered - it serves the new ingress only after its config is refreshed and it restarts (elevated)'
+}
+
+ra_tunnel_add() {
+    local name="${1:-}" config rc=0 route=0 dns=0 id hostname
+    case "$name" in "" | -*) ra_die 'usage: dot remote tunnel add NAME --hostname HOST --service URL (--public [--origin-down] | --access-team T --access-aud A)' ;; esac
+    command -v cloudflared >/dev/null 2>&1 || ra_die 'tunnel add: cloudflared is not installed'
+    config="$(ra_chezmoi_config_path)" || return 1
+    ra_tunnel_py add "$@" --config "$config" || rc=$?
+    case "$rc" in
+        0) route=1 ;;
+        3)
+            # Already declared: create the record only when it is missing.
+            ra_tunnel_py dns-check "$name" || dns=$?
+            [ "$dns" -eq 4 ] && route=1
+            ;;
+        *) return 1 ;;
+    esac
+    id="$(ra_cfg tunnel.id "")"
+    hostname="$(ra_cfg "tunnel.ingress.${name}.hostname" "")"
+    if [ "$route" -eq 1 ]; then
+        if cloudflared tunnel route dns "$id" "$hostname" >/dev/null 2>&1; then
+            ra_ok "${hostname}: DNS record created"
+        else
+            ra_fail "${hostname}: cloudflared tunnel route dns failed (check: cloudflared tunnel login, and that the zone is on this account)"
+            return 1
+        fi
+    fi
+    [ "$rc" -eq 0 ] || return 0
+    ra_tunnel_render
+    ra_tunnel_validate || return 1
+    ra_tunnel_service_note
+}
+
+ra_tunnel_remove() {
+    local name="${1:-}" config rc=0
+    { [ $# -eq 1 ] && [ -n "$name" ]; } || ra_die 'usage: dot remote tunnel remove NAME'
+    config="$(ra_chezmoi_config_path)" || return 1
+    ra_tunnel_py remove "$name" --config "$config" || rc=$?
+    case "$rc" in
+        3) return 0 ;;
+        0 | 1) ;;
+        *) return 1 ;;
+    esac
+    # The entry is gone either way (rc 1: its record was not deleted).
+    ra_tunnel_render
+    ra_tunnel_validate || return 1
+    ra_tunnel_service_note
+    return "$rc"
 }
 
 # ---------------------------------------------------------------------------
@@ -1057,6 +1162,8 @@ main() {
             case "${1:-}" in
                 render)  shift; cmd_tunnel_render ${1+"$@"} ;;
                 validate) shift; cmd_tunnel_validate ${1+"$@"} ;;
+                add)     shift; cmd_tunnel_add ${1+"$@"} ;;
+                remove)  shift; cmd_tunnel_remove ${1+"$@"} ;;
                 *) ra_usage >&2; exit 2 ;;
             esac
             ;;

@@ -552,12 +552,17 @@
 #     tailscale   = true
 #     cloudflare  = false
 #
-#   # cloudflared ingress, rendered by `dot remote tunnel render`:
+#   # cloudflared ingress, rendered by `dot remote tunnel render`; add one with
+#   # `dot remote tunnel add`. Each entry is Access-protected (an access table)
+#   # or declared public (public = true, a site preview), never neither:
 #   [data.remote_access.tunnel]
 #     id = "<machine-local tunnel id>"
 #   [data.remote_access.tunnel.ingress.ssh]
 #     hostname = "<machine-local hostname>"
 #     service  = "ssh://127.0.0.1:22"
+#   [data.remote_access.tunnel.ingress.ssh.access]
+#     team = "<Access team name>"
+#     aud  = "<Access application audience tag>"
 {{- if hasKey . "remote_access" }}
 {{- template "emit-toml-table" (dict "path" "data.remote_access" "table" .remote_access "depth" 0 "aot" false) }}
 {{- end }}
