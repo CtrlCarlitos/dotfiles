@@ -336,7 +336,8 @@ def layer_cache(host):
         say("WARN", f"dns {host}: does not resolve here; the public resolver could not be asked, so the cause was not checked")
     elif public:
         say("FAIL", f"dns {host}: resolves publicly but not here - a stale negative answer in a local cache "
-                    "(fix: ipconfig /flushdns on Windows, sudo resolvectl flush-caches on Linux; "
+                    "(fix: dot remote tunnel service, elevated, flushes it; or ipconfig /flushdns in an elevated "
+                    "terminal on Windows, sudo resolvectl flush-caches on Linux; "
                     "a router's own resolver keeps it until its TTL ends)")
     else:
         say("FAIL", f"dns {host}: not in public DNS yet (see its record line; a new record can take a few minutes)")
