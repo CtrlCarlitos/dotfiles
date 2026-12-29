@@ -38,6 +38,11 @@ subcommands:
                     declare one hostname, create its DNS record, re-render
   tunnel remove NAME
                     delete the hostname's DNS record and its entry, re-render
+  tunnel service    register or repair the cloudflared service so it connects:
+                    unelevated, render and validate, then print the one
+                    elevated command; elevated (sudo), stage cert, credentials
+                    and config in /etc/cloudflared, install or repair the unit,
+                    restart it and verify its connections
 
 Config: [data.remote_access] in your machine-local chezmoi config.
 Manual provider steps are never automated by this script.
@@ -53,6 +58,7 @@ cmd_tunnel_render()   { ra_tunnel_render; }
 cmd_tunnel_validate() { ra_tunnel_validate; }
 cmd_tunnel_add()      { ra_tunnel_add ${1+"$@"}; }
 cmd_tunnel_remove()   { ra_tunnel_remove ${1+"$@"}; }
+cmd_tunnel_service()  { ra_tunnel_service ${1+"$@"}; }
 
 cmd_wsl_reconcile() {
     # The :2222 portproxy rule lives on the Windows host (wsl.exe +
@@ -591,11 +597,27 @@ ra_tunnel_validate() {
 # ra_tunnel_py ACTION ARGS...: run the helper on the effective data and print
 # its OK/WARN/FAIL lines with the doctor's markers; returns the helper's exit.
 ra_tunnel_py() {
-    local script_dir out rc=0 kind text python
+    local script_dir out rc=0 python
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
     python="$(command -v python3 || command -v python || true)"
     [ -n "$python" ] || { ra_fail 'tunnel: python3 is required'; return 1; }
     out="$(ra_data_json | "$python" "$script_dir/remote_tunnel.py" "$@")" || rc=$?
+    ra_tunnel_print "$out"
+    return "$rc"
+}
+
+# ra_tunnel_py_lines PYTHON ACTION ARGS...: the same, for an action that reads
+# no chezmoi data (system-stage runs as root).
+ra_tunnel_py_lines() {
+    local python="$1" out rc=0
+    shift
+    out="$("$python" "$(ra_tunnel_helper)" "$@" </dev/null)" || rc=$?
+    ra_tunnel_print "$out"
+    return "$rc"
+}
+
+ra_tunnel_print() {
+    local out="$1" kind text
     while IFS="$(printf '\t')" read -r kind text; do
         case "$kind" in
             OK)   ra_ok "$text" ;;
@@ -607,7 +629,6 @@ ra_tunnel_py() {
     done <<EOF
 $out
 EOF
-    return "$rc"
 }
 
 ra_chezmoi_config_path() {
@@ -622,7 +643,107 @@ ra_chezmoi_config_path() {
 ra_tunnel_service_note() {
     command -v systemctl >/dev/null 2>&1 || return 0
     grep -q '^cloudflared' <<<"$(systemctl list-unit-files cloudflared.service 2>/dev/null || true)" || return 0
-    ra_warn 'cloudflared service: registered - it serves the new ingress only after its config is refreshed and it restarts (elevated)'
+    ra_warn 'cloudflared service: registered - it serves the change after: dot remote tunnel service'
+}
+
+# ---------------------------------------------------------------------------
+# tunnel service (#541) - a connector that verifiably connects. The service
+# runs as root and reads /etc/cloudflared, while login, create and render all
+# write to ~/.cloudflared; the elevated run copies the three files across
+# (remote_tunnel.py system-stage, so it needs no chezmoi as root), installs
+# or repairs the unit, restarts it when anything changed or it is not
+# connected, and then reads the connections from Cloudflare's side. An
+# unelevated run does the user's half - render and validate - and prints the
+# one elevated command. A healthy service with nothing to stage is verified,
+# not restarted. RA_TUNNEL_SYSTEM_DIR and RA_TUNNEL_SOURCE_DIR are the seams.
+# ---------------------------------------------------------------------------
+
+ra_tunnel_helper() {
+    printf '%s/remote_tunnel.py' "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+}
+
+# ra_tunnel_connections ID SYSTEM_DIR: live connections Cloudflare reports.
+ra_tunnel_connections() {
+    local info python
+    python="$(command -v python3 || command -v python || true)"
+    info="$(cloudflared tunnel --origincert "$2/cert.pem" info --output json "$1" 2>/dev/null)" || { printf '0'; return 0; }
+    printf '%s' "$info" | "$python" "$(ra_tunnel_helper)" connections 2>/dev/null || printf '0'
+}
+
+ra_tunnel_wait_connected() { # ID SYSTEM_DIR -> count on stdout, 0 after the wait
+    local tries="${RA_TUNNEL_WAIT_TRIES:-15}" n=0
+    while :; do
+        n="$(ra_tunnel_connections "$1" "$2")"
+        [ "${n:-0}" -gt 0 ] && break
+        tries=$((tries - 1))
+        [ "$tries" -gt 0 ] || break
+        sleep "${RA_TUNNEL_WAIT_STEP:-2}"
+    done
+    printf '%s' "${n:-0}"
+}
+
+ra_tunnel_service() {
+    local sysdir="${RA_TUNNEL_SYSTEM_DIR:-/etc/cloudflared}" source user_home python rc=0 changed=0 id n script
+    [ "$(ra_os)" = "Linux" ] ||
+        ra_die 'tunnel service: Linux (systemd) here, Windows through remote-access.ps1; elsewhere register cloudflared by hand'
+    command -v cloudflared >/dev/null 2>&1 || ra_die 'tunnel service: cloudflared is not installed'
+    command -v systemctl >/dev/null 2>&1 || ra_die 'tunnel service: systemctl unavailable (systemd is required)'
+    python="$(command -v python3 || command -v python || true)"
+    [ -n "$python" ] || ra_die 'tunnel service: python3 is required'
+    if [ "$(id -u)" != "0" ]; then
+        ra_tunnel_render || return 1
+        ra_tunnel_validate || return 1
+        script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
+        printf '%s
+' 'ACTION REQUIRED (elevated):' "    sudo bash ${script} tunnel service"
+        return 1
+    fi
+    # Root: the files come from the invoking user's profile, not root's.
+    source="${RA_TUNNEL_SOURCE_DIR:-}"
+    if [ -z "$source" ]; then
+        user_home="$HOME"
+        if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+            user_home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+        fi
+        source="${user_home}/.cloudflared"
+    fi
+    RA_TUNNEL_CONFIG="${source}/config.yml" ra_tunnel_validate || return 1
+    ra_tunnel_py_lines "$python" system-stage --source-dir "$source" --dest-dir "$sysdir" || rc=$?
+    case "$rc" in
+        0) changed=1 ;;
+        3) ;;
+        *) return 1 ;;
+    esac
+    id="$(sed -n 's/^tunnel:[[:space:]]*\([0-9A-Fa-f-]\{36\}\)[[:space:]]*$/\1/p' "${sysdir}/config.yml")"
+    if ! grep -q '^cloudflared' <<<"$(systemctl list-unit-files cloudflared.service 2>/dev/null || true)"; then
+        cloudflared --config "${sysdir}/config.yml" service install >/dev/null 2>&1 ||
+            { ra_fail 'cloudflared service: install failed (run: sudo cloudflared --config '"${sysdir}"'/config.yml service install)'; return 1; }
+        ra_ok 'cloudflared service: unit installed'
+        changed=1
+    fi
+    if ! grep -Fq -- "${sysdir}/config.yml" <<<"$(systemctl show -p ExecStart --value cloudflared 2>/dev/null || true)"; then
+        ra_fail "cloudflared service: the unit does not read ${sysdir}/config.yml (fix: sudo cloudflared service uninstall, then rerun)"
+        return 1
+    fi
+    if [ "$(systemctl is-enabled cloudflared 2>/dev/null || true)" != "enabled" ]; then
+        systemctl enable cloudflared >/dev/null 2>&1 && ra_ok 'cloudflared service: enabled at boot'
+    fi
+    if [ "$changed" -eq 0 ] && [ "$(systemctl is-active cloudflared 2>/dev/null || true)" = "active" ]; then
+        n="$(RA_TUNNEL_WAIT_TRIES=1 ra_tunnel_wait_connected "$id" "$sysdir")"
+        if [ "$n" -gt 0 ]; then
+            ra_ok "cloudflared service: connected (${n} connections), nothing to change"
+            return 0
+        fi
+    fi
+    systemctl restart cloudflared || { ra_fail 'cloudflared service: restart failed (journalctl -u cloudflared)'; return 1; }
+    ra_ok 'cloudflared service: restarted'
+    n="$(ra_tunnel_wait_connected "$id" "$sysdir")"
+    if [ "$n" -gt 0 ]; then
+        ra_ok "cloudflared service: connected (${n} connections)"
+        return 0
+    fi
+    ra_fail 'cloudflared service: running but no tunnel connections (journalctl -u cloudflared)'
+    return 1
 }
 
 ra_tunnel_add() {
@@ -902,7 +1023,7 @@ ra_firewall_check() {
 # registration stays a printed elevated manual step (spec §6).
 ra_setup_cloudflared_check() {
     if command -v cloudflared >/dev/null 2>&1; then
-        ra_ok 'cloudflared: present (service registration stays manual: sudo cloudflared service install)'
+        ra_ok 'cloudflared: present (register the service: dot remote tunnel service)'
     else
         ra_warn 'cloudflared: not installed (manual: install cloudflared before using the browser path)'
     fi
@@ -1164,6 +1285,7 @@ main() {
                 validate) shift; cmd_tunnel_validate ${1+"$@"} ;;
                 add)     shift; cmd_tunnel_add ${1+"$@"} ;;
                 remove)  shift; cmd_tunnel_remove ${1+"$@"} ;;
+                service) shift; cmd_tunnel_service ${1+"$@"} ;;
                 *) ra_usage >&2; exit 2 ;;
             esac
             ;;
