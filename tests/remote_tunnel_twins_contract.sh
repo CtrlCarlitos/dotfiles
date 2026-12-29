@@ -151,7 +151,7 @@ for tool in chezmoi cloudflared; do
 done
 sh_run() { # sh_run ARGS... -> $out, $rc
     rc=0
-    out="$(PATH="$sh_path" HOME="$sh_dir/home" bash "$repo_root/scripts/remote-access.sh" "$@" 2>&1)" || rc=$?
+    out="$(RA_DNS_FLUSH=0 PATH="$sh_path" HOME="$sh_dir/home" bash "$repo_root/scripts/remote-access.sh" "$@" 2>&1)" || rc=$?
 }
 cfgyml="$sh_dir/home/.cloudflared/config.yml"
 
@@ -199,6 +199,7 @@ cat >"$ps_dir/driver.ps1" <<'EOF'
 param([string]$Repo, [string]$Dir, [string]$Scratch, [string]$Api, [string]$Origin, [string]$Step)
 $ErrorActionPreference = 'Stop'
 $env:REMOTE_ACCESS_NO_MAIN = '1'
+$env:RA_DNS_FLUSH = '0'
 $env:HOME = Join-Path $Dir 'home'
 # The stubs read script-scoped names only: a bare $Python inside them resolves
 # dynamically, to whatever local the twin's calling function happens to hold.

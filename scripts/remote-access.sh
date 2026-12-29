@@ -423,6 +423,15 @@ ra_status_cloudflare() {
     if [ -n "$(ra_cfg_keys tunnel.ingress)" ]; then
         ra_tunnel_py check || true
     fi
+    # The layers, each with its own failure and fix (#541): zone, records,
+    # connector, origins, local resolution against public DNS, public answers.
+    # RA_TUNNEL_LAYERS=0 leaves them out (the status tests, which run offline).
+    local id n
+    id="$(ra_cfg tunnel.id "")"
+    if [ -n "$id" ] && [ "${RA_TUNNEL_LAYERS:-1}" != 0 ]; then
+        n="$(ra_tunnel_connections "$id" "${HOME}/.cloudflared")"
+        ra_tunnel_py layers --connections "${n:--1}" || true
+    fi
     return 0
 }
 
@@ -658,16 +667,32 @@ ra_tunnel_service_note() {
 # not restarted. RA_TUNNEL_SYSTEM_DIR and RA_TUNNEL_SOURCE_DIR are the seams.
 # ---------------------------------------------------------------------------
 
+ra_plural() { if [ "$1" = 1 ]; then printf '1 %s' "$2"; else printf '%s %ss' "$1" "$2"; fi; }
+
+# ra_dns_flush: after a record changes, drop this machine's cached answers so
+# a stale "no such name" does not outlive the change. Best effort: systemd-
+# resolved only; RA_DNS_FLUSH=0 turns it off (the tests).
+ra_dns_flush() {
+    [ "${RA_DNS_FLUSH:-1}" = 1 ] || return 0
+    command -v resolvectl >/dev/null 2>&1 || return 0
+    if resolvectl flush-caches >/dev/null 2>&1; then
+        ra_ok 'local DNS cache flushed'
+    else
+        ra_warn 'local DNS cache: not flushed (run: sudo resolvectl flush-caches)'
+    fi
+}
+
 ra_tunnel_helper() {
     printf '%s/remote_tunnel.py' "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 }
 
-# ra_tunnel_connections ID SYSTEM_DIR: live connections Cloudflare reports.
+# ra_tunnel_connections ID CERT_DIR: live connections Cloudflare reports, -1
+# when the lookup cannot run.
 ra_tunnel_connections() {
     local info python
     python="$(command -v python3 || command -v python || true)"
-    info="$(cloudflared tunnel --origincert "$2/cert.pem" info --output json "$1" 2>/dev/null)" || { printf '0'; return 0; }
-    printf '%s' "$info" | "$python" "$(ra_tunnel_helper)" connections 2>/dev/null || printf '0'
+    info="$(cloudflared tunnel --origincert "$2/cert.pem" info --output json "$1" 2>/dev/null)" || { printf -- '-1'; return 0; }
+    printf '%s' "$info" | "$python" "$(ra_tunnel_helper)" connections 2>/dev/null || printf -- '-1'
 }
 
 ra_tunnel_wait_connected() { # ID SYSTEM_DIR -> count on stdout, 0 after the wait
@@ -731,7 +756,7 @@ ra_tunnel_service() {
     if [ "$changed" -eq 0 ] && [ "$(systemctl is-active cloudflared 2>/dev/null || true)" = "active" ]; then
         n="$(RA_TUNNEL_WAIT_TRIES=1 ra_tunnel_wait_connected "$id" "$sysdir")"
         if [ "$n" -gt 0 ]; then
-            ra_ok "cloudflared service: connected (${n} connections), nothing to change"
+            ra_ok "cloudflared service: connected ($(ra_plural "$n" connection)), nothing to change"
             return 0
         fi
     fi
@@ -739,7 +764,7 @@ ra_tunnel_service() {
     ra_ok 'cloudflared service: restarted'
     n="$(ra_tunnel_wait_connected "$id" "$sysdir")"
     if [ "$n" -gt 0 ]; then
-        ra_ok "cloudflared service: connected (${n} connections)"
+        ra_ok "cloudflared service: connected ($(ra_plural "$n" connection))"
         return 0
     fi
     ra_fail 'cloudflared service: running but no tunnel connections (journalctl -u cloudflared)'
@@ -766,6 +791,7 @@ ra_tunnel_add() {
     if [ "$route" -eq 1 ]; then
         if cloudflared tunnel route dns "$id" "$hostname" >/dev/null 2>&1; then
             ra_ok "${hostname}: DNS record created"
+            ra_dns_flush
         else
             ra_fail "${hostname}: cloudflared tunnel route dns failed (check: cloudflared tunnel login, and that the zone is on this account)"
             return 1
@@ -788,6 +814,7 @@ ra_tunnel_remove() {
         *) return 1 ;;
     esac
     # The entry is gone either way (rc 1: its record was not deleted).
+    [ "$rc" -ne 0 ] || ra_dns_flush
     ra_tunnel_render
     ra_tunnel_validate || return 1
     ra_tunnel_service_note

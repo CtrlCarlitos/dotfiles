@@ -112,6 +112,9 @@ EOF
 # shellcheck disable=SC2030,SC2031  # the subshell is the isolation: PATH
 # and HOME must not leak back into the test process
 ra_run() (
+    # The tunnel layers (zone, records, DNS, public answers) reach the network;
+    # tests/remote_tunnel_layers_contract.sh covers them against fakes.
+    export RA_TUNNEL_LAYERS=0
     export PATH="$scratch/bin:$PATH"
     export HOME="$scratch/home"
     export RA_SSHD_CONFIG="${RA_SSHD_CONFIG:-$scratch/sshd_config.fixture}"
@@ -162,6 +165,7 @@ ra_call() (
 # shellcheck disable=SC2030,SC2031  # the subshell is the isolation: PATH
 # and HOME must not leak back into the test process
 ra_run_twice() (
+    export RA_TUNNEL_LAYERS=0
     export PATH="$scratch/bin:$PATH"
     export HOME="$scratch/home"
     export RA_SSHD_CONFIG="${RA_SSHD_CONFIG:-$scratch/sshd_config.fixture}"
