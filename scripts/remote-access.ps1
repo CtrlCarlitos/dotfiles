@@ -461,6 +461,14 @@ function Get-RemoteStatusCloudflare {
     if (($null -ne $entries) -and @($entries.PSObject.Properties).Count -gt 0) {
         $null = Invoke-RemoteTunnelPy -Arguments @('check')
     }
+    # The layers, each with its own failure and fix (#541): zone, records,
+    # connector, origins, local resolution against public DNS, public answers.
+    # RA_TUNNEL_LAYERS=0 leaves them out (the status tests, which run offline).
+    $tunnelId = Get-RemoteConfigValue (Get-RemoteAccessConfig) 'tunnel.id' ''
+    if (-not [string]::IsNullOrEmpty($tunnelId) -and $env:RA_TUNNEL_LAYERS -ne '0') {
+        $count = Get-TunnelConnectionCount -TunnelId $tunnelId -SystemDir (Join-Path (Get-RemoteHome) '.cloudflared')
+        $null = Invoke-RemoteTunnelPy -Arguments @('layers', '--connections', [string]$count)
+    }
 }
 
 function Get-RemoteStatusService {
@@ -1210,6 +1218,7 @@ function Add-TunnelIngress {
             return $false
         }
         Write-RemoteStatusOk "${hostname}: DNS record created"
+        Clear-RemoteDnsCache
     }
     if ($code -ne 0) { return $true }
     Write-TunnelConfig
@@ -1227,6 +1236,7 @@ function Remove-TunnelIngress {
     if ($code -eq 3) { return $true }
     if ($code -ne 0 -and $code -ne 1) { return $false }
     # The entry is gone either way (exit 1: its record was not deleted).
+    if ($code -eq 0) { Clear-RemoteDnsCache }
     Write-TunnelConfig
     if (-not (Test-TunnelConfig)) { return $false }
     Write-TunnelServiceNote
@@ -1247,6 +1257,28 @@ function Remove-TunnelIngress {
 # printed. RA_TUNNEL_SYSTEM_DIR and RA_TUNNEL_SOURCE_DIR are the seams; the
 # registry, elevation and executable lookups are functions the tests replace.
 # ---------------------------------------------------------------------------
+
+function Format-RemotePlural {
+    param([int]$Count, [string]$Word)
+    if ($Count -eq 1) { return "1 ${Word}" }
+    return "${Count} ${Word}s"
+}
+
+function Clear-RemoteDnsCache {
+    # After a record changes, drop this machine's cached answers so a stale
+    # "no such name" does not outlive the change (the ra_dns_flush twin).
+    # RA_DNS_FLUSH=0 turns it off (the tests).
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'called only by tunnel add/remove, the explicit intent carriers; a non-interactive run must never prompt (twin parity, invariant #10)')]
+    param()
+    if ($env:RA_DNS_FLUSH -eq '0') { return }
+    if (-not (Get-Command ipconfig -ErrorAction SilentlyContinue)) { return }
+    $null = Get-RemoteQuietOutput { & ipconfig /flushdns }
+    if ($LASTEXITCODE -eq 0) {
+        Write-RemoteStatusOk 'local DNS cache flushed'
+    } else {
+        Write-RemoteStatusWarn 'local DNS cache: not flushed (run: ipconfig /flushdns)'
+    }
+}
 
 function Test-RemoteElevated {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { return $false }
@@ -1279,8 +1311,8 @@ function Get-TunnelServicePid {
 }
 
 function Get-TunnelConnectionCount {
-    # Live connections Cloudflare reports for the tunnel, read with the
-    # staged cert; 0 when the lookup cannot run.
+    # Live connections Cloudflare reports for the tunnel, read with the cert
+    # in SystemDir; -1 when the lookup cannot run.
     param([string]$TunnelId, [string]$SystemDir)
     $python = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
     $helper = Join-Path $PSScriptRoot 'remote_tunnel.py'
@@ -1289,14 +1321,14 @@ function Get-TunnelConnectionCount {
     try {
         $ErrorActionPreference = 'Continue'
         $info = @(& cloudflared tunnel --origincert $originCert info --output json $TunnelId 2>$null) -join "`n"
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($info)) { return 0 }
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($info)) { return -1 }
         $count = @($info | & $python $helper connections 2>$null) -join ''
-        if ($LASTEXITCODE -ne 0) { return 0 }
+        if ($LASTEXITCODE -ne 0) { return -1 }
     } catch {
-        return 0
+        return -1
     } finally { $ErrorActionPreference = $saved }
     $n = 0
-    if (-not [int]::TryParse(([string]$count).Trim(), [ref]$n)) { return 0 }
+    if (-not [int]::TryParse(([string]$count).Trim(), [ref]$n)) { return -1 }
     return $n
 }
 
@@ -1384,7 +1416,7 @@ function Invoke-TunnelService {
     if (-not $changed -and [string](Get-Service -Name cloudflared).Status -eq 'Running') {
         $n = Wait-TunnelConnected -TunnelId $tunnelId -SystemDir $systemDir -Tries 1
         if ($n -gt 0) {
-            Write-RemoteStatusOk "cloudflared service: connected (${n} connections), nothing to change"
+            Write-RemoteStatusOk "cloudflared service: connected ($(Format-RemotePlural $n 'connection')), nothing to change"
             return $true
         }
     }
@@ -1392,7 +1424,7 @@ function Invoke-TunnelService {
     Write-RemoteStatusOk 'cloudflared service: restarted'
     $n = Wait-TunnelConnected -TunnelId $tunnelId -SystemDir $systemDir
     if ($n -gt 0) {
-        Write-RemoteStatusOk "cloudflared service: connected (${n} connections)"
+        Write-RemoteStatusOk "cloudflared service: connected ($(Format-RemotePlural $n 'connection'))"
         return $true
     }
     Write-RemoteStatusFail 'cloudflared service: running but no tunnel connections (Event Viewer > Windows Logs > Application, source cloudflared)'

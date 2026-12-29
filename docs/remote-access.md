@@ -129,6 +129,37 @@ WSL, Tailscale Serve, Cloudflare, Applications, tmux — with verified /
 manual-action / FAIL markers. FAIL lines name what `fix` would repair; WARN
 lines name the manual action. Never prints secrets.
 
+### The tunnel, layer by layer
+
+With a tunnel id set, the Cloudflare section reports each layer on its own
+line. Each failure names its own fix. A check that could not run says "not
+checked" and why; it is never shown as OK.
+
+| Layer | OK | FAIL, and its fix |
+|---|---|---|
+| `zone` | active | pending: the nameservers to set at your registrar |
+| `record HOST` | a CNAME to this tunnel | missing: `cloudflared tunnel route dns`; pointing elsewhere: the dashboard record |
+| `connector` | N connections | none: `dot remote tunnel service`, elevated |
+| `origin NAME` | something answers on its loopback port | nothing answers: start the app |
+| `dns HOST` | (no line: it resolves here) | resolves publicly but not here: the local cache; in neither: the record is not there yet |
+| `public HOST` | the HTTP answer | 530 / error 1033: the tunnel is unreachable; 502 / 504: the origin behind it |
+
+- **Zone and records** are read through the Cloudflare API with the token in
+  `~/.cloudflared/cert.pem`. That token covers one zone, so a hostname in
+  another zone is "not checked", not missing.
+- **Connector** is what Cloudflare reports (`cloudflared tunnel info`), not
+  whether a process runs.
+- **dns** compares this machine's resolver with a public one (Cloudflare's
+  DNS-over-HTTPS). A name the public resolver knows but this machine does not
+  is a stale negative answer in a local cache, often the router's.
+- **public** fetches only entries declared public. An Access-protected name is
+  not fetched: whether Access guards it is #420's check.
+
+`tunnel add` and `tunnel remove` flush this machine's DNS cache after a
+record changes: `ipconfig /flushdns` on Windows, `resolvectl flush-caches` on
+Linux with systemd-resolved. A router's resolver keeps its answer until the
+TTL ends.
+
 ## 7. `dot remote fix`
 
 Repairs deterministic machine-local state only. Per platform:

@@ -167,6 +167,9 @@ $script:TmuxLs = 'main: 1 windows (created Sun Sep 27 10:00:00 2026)'
 # defined AFTER this line (the config seam contract): functions resolve at
 # call time through the scope chain, so the twin's functions see them.
 $env:REMOTE_ACCESS_NO_MAIN = '1'
+# The tunnel layers (zone, records, DNS, public answers) reach the network;
+# tests/remote_tunnel_layers_contract.sh covers them against fakes.
+$env:RA_TUNNEL_LAYERS = '0'
 . $Twin
 Remove-Item Env:REMOTE_ACCESS_NO_MAIN
 

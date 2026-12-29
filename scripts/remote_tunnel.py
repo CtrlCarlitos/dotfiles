@@ -20,8 +20,12 @@ platform:
                    copy; files already identical are not rewritten
   connections      count the live connections in `cloudflared tunnel info
                    --output json` (stdin); prints the number
+  layers           what `status` reports for the tunnel, one layer at a time:
+                   zone, each record, the connector (the twin passes its
+                   connection count), each loopback origin, each name's local
+                   resolution against public DNS, each public name's answer
 
-For check, add, remove and dns-check the effective remote_access JSON
+For check, add, remove, dns-check and layers the effective remote_access JSON
 (`chezmoi data`) arrives on stdin, as for remote_keys.py; system-stage reads
 no stdin, so it also runs elevated where chezmoi is not available. Lines for a person go to stdout as `OK|WARN|FAIL<TAB>text`; the
 twin prints them with its own markers. Exit codes: 0 done (or a clean check),
@@ -149,6 +153,215 @@ def check(remote):
             say("FAIL", f"{name} ({host}): neither declared public nor Access-protected "
                         f"(fix: public = true for a client preview, or an access table with team and aud; "
                         f"never public for an agent backend)")
+    return 1 if failed else 0
+
+
+# --- layers: what `status` reports, one layer at a time ---------------------------
+#
+# Each layer names its own failure and fix, and a check that cannot run says
+# "not checked" with the reason - never OK. Seams for the tests: RA_CF_API_BASE
+# (the API), RA_PUBLIC_BASE (where a public name is fetched, with its Host
+# header), RA_DOH_URL (the public resolver, DNS-over-HTTPS JSON).
+
+def doh_base():
+    return os.environ.get("RA_DOH_URL") or "https://cloudflare-dns.com/dns-query"
+
+
+def plural(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def resolves_locally(host):
+    import socket
+    try:
+        return bool(socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP))
+    except (OSError, UnicodeError):
+        return False
+
+
+def resolves_publicly(host):
+    """True / False from the public resolver; None when it cannot be asked."""
+    url = doh_base() + "?" + urllib.parse.urlencode({"name": host, "type": "A"})
+    request = urllib.request.Request(url, headers={"Accept": "application/dns-json"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            body = json.loads(response.read() or b"{}")
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    return body.get("Status") == 0 and bool(body.get("Answer"))
+
+
+def public_answer(host):
+    """(HTTP status, Cloudflare error code or '') for GET / on the public name; (None, reason) if none."""
+    base = os.environ.get("RA_PUBLIC_BASE")
+    url = (base.rstrip("/") if base else f"https://{host}") + "/"
+    headers = {"User-Agent": "dot-remote-status", "Host": host} if base else {"User-Agent": "dot-remote-status"}
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(urllib.request.Request(url, headers=headers), timeout=10) as response:
+            return response.status, ""
+    except urllib.error.HTTPError as error:
+        try:
+            text = error.read(4096).decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        code = re.search(r"Error (1\d{3})", text)
+        return error.code, code.group(1) if code else ""
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        return None, str(getattr(error, "reason", error))
+
+
+def tcp_open(port):
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+def layer_zone(tunnel_id):
+    """Zone line; returns (zone_name, zone_id, token) or (None, None, None)."""
+    creds = read_token()
+    if not creds:
+        say("WARN", f"zone: not checked (no usable API token in {cert_path().name}; operator step: cloudflared tunnel login)")
+        return None, None, None
+    zone_id, token = creds
+    status, body = api("GET", f"/zones/{zone_id}", token)
+    result = body.get("result") if isinstance(body, dict) else None
+    if status != 200 or not isinstance(result, dict):
+        reason = {0: "the Cloudflare API did not answer", 401: "the cert.pem token was refused",
+                  403: "the cert.pem token may not read the zone"}.get(status, f"the Cloudflare API answered {status}")
+        say("WARN", f"zone: not checked ({reason})")
+        return None, None, None
+    name = result.get("name", "?")
+    state = result.get("status", "?")
+    if state == "active":
+        say("OK", f"zone {name}: active")
+    elif state in ("pending", "initializing"):
+        servers = ", ".join(result.get("name_servers") or []) or "the ones the dashboard shows"
+        say("FAIL", f"zone {name}: {state} - nameservers not switched yet "
+                    f"(fix: at your registrar, set the nameservers to {servers}; activation can take hours)")
+    else:
+        say("FAIL", f"zone {name}: {state} (fix: check the zone in the Cloudflare dashboard)")
+    return name, zone_id, token
+
+
+def layer_records(entries, tunnel_id, zone_name, zone_id, token):
+    target = f"{tunnel_id}.cfargotunnel.com"
+    failed = False
+    for name, host in entries:
+        if not zone_name:
+            say("WARN", f"record {host}: not checked (the zone could not be read)")
+            continue
+        if host != zone_name and not host.endswith("." + zone_name):
+            say("WARN", f"record {host}: not checked (outside the zone {zone_name} that cert.pem can read)")
+            continue
+        status, body = api("GET", f"/zones/{zone_id}/dns_records", token, {"name": host})
+        records = body.get("result") if isinstance(body, dict) else None
+        if status != 200 or not isinstance(records, list):
+            say("WARN", f"record {host}: not checked (the Cloudflare API answered {status or 'nothing'})")
+            continue
+        if any(r.get("type") == "CNAME" and r.get("content") == target for r in records):
+            say("OK", f"record {host}: CNAME to this tunnel")
+        elif records:
+            failed = True
+            say("FAIL", f"record {host}: exists but does not point at this tunnel "
+                        f"(fix: in the dashboard, DNS > Records > {host}, point it at {target})")
+        else:
+            failed = True
+            say("FAIL", f"record {host}: missing (fix: cloudflared tunnel route dns {tunnel_id} {host})")
+    return failed
+
+
+def layer_connector(count):
+    if count < 0:
+        say("WARN", "connector: not checked (cloudflared tunnel info could not run; operator step: cloudflared tunnel login)")
+        return False
+    if count == 0:
+        say("FAIL", "connector: no connections (fix: dot remote tunnel service, elevated)")
+        return True
+    say("OK", f"connector: connected ({plural(count, 'connection')})")
+    return False
+
+
+def layer_origins(ingress):
+    failed = False
+    for name in sorted(ingress):
+        entry = ingress[name] if isinstance(ingress[name], dict) else {}
+        service = entry.get("service", "")
+        match = SERVICE_RE.match(service)
+        if not match or match.group(2) != "127.0.0.1":
+            say("WARN", f"origin {name}: not checked ({service or 'no service'} is not a loopback origin)")
+            continue
+        port = int(match.group(3))
+        if match.group(1) in ("http", "https"):
+            up = probe_origin(service) != "down"
+        else:
+            up = tcp_open(port)
+        if up:
+            say("OK", f"origin {name} (127.0.0.1:{port}): answers")
+        else:
+            failed = True
+            say("FAIL", f"origin {name} (127.0.0.1:{port}): nothing answers (fix: start the app on that port)")
+    return failed
+
+
+def layer_public(name, host):
+    status, detail = public_answer(host)
+    if status is None:
+        say("FAIL", f"public {host}: no answer ({detail})")
+        return True
+    if status == 530 or detail == "1033":
+        say("FAIL", f"public {host}: Cloudflare cannot reach the tunnel (HTTP {status}"
+                    f"{', error ' + detail if detail else ''}) (fix: dot remote tunnel service, elevated)")
+        return True
+    if status in (502, 504):
+        say("FAIL", f"public {host}: the tunnel answered but the origin did not (HTTP {status}) "
+                    f"(fix: start the app behind {name}, then rerun status)")
+        return True
+    if status >= 500:
+        say("FAIL", f"public {host}: answers HTTP {status}")
+        return True
+    say("OK", f"public {host}: answers HTTP {status}")
+    return False
+
+
+def layer_cache(host):
+    """A name the public resolver knows but this machine does not: the local cache."""
+    if resolves_locally(host):
+        return False, True
+    public = resolves_publicly(host)
+    if public is None:
+        say("WARN", f"dns {host}: does not resolve here; the public resolver could not be asked, so the cause was not checked")
+    elif public:
+        say("FAIL", f"dns {host}: resolves publicly but not here - a stale negative answer in a local cache "
+                    "(fix: ipconfig /flushdns on Windows, sudo resolvectl flush-caches on Linux; "
+                    "a router's own resolver keeps it until its TTL ends)")
+    else:
+        say("FAIL", f"dns {host}: not in public DNS yet (see its record line; a new record can take a few minutes)")
+    return True, False
+
+
+def layers(remote, connections_count):
+    tunnel = (remote or {}).get("tunnel") or {}
+    tunnel_id = tunnel.get("id") or ""
+    if not tunnel_id:
+        say("WARN", "tunnel layers: not checked (no tunnel id under [data.remote_access.tunnel])")
+        return 0
+    ingress = tunnel.get("ingress") or {}
+    entries = [(n, ingress[n].get("hostname", "")) for n in sorted(ingress)
+               if isinstance(ingress[n], dict) and ingress[n].get("hostname")]
+    failed = False
+    zone_name, zone_id, token = layer_zone(tunnel_id)
+    failed |= layer_records(entries, tunnel_id, zone_name, zone_id, token)
+    failed |= layer_connector(connections_count)
+    failed |= layer_origins(ingress)
+    for name, host in entries:
+        missing, local = layer_cache(host)
+        failed |= missing
+        if local and exposure(ingress[name])[0] == "public":
+            failed |= layer_public(name, host)
     return 1 if failed else 0
 
 
@@ -517,6 +730,9 @@ def main():
     p_stage.add_argument("--source-dir", required=True)
     p_stage.add_argument("--dest-dir", required=True)
     sub.add_parser("connections")
+    p_layers = sub.add_parser("layers")
+    p_layers.add_argument("--connections", type=int, default=-1,
+                          help="live connections the twin read; -1 when it could not read them")
     args = parser.parse_args()
     if args.action == "system-stage":
         return system_stage(args)
@@ -525,6 +741,8 @@ def main():
     remote = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
     if args.action == "check":
         return check(remote)
+    if args.action == "layers":
+        return layers(remote, args.connections)
     if args.action == "add":
         return add(args, remote)
     if args.action == "remove":
