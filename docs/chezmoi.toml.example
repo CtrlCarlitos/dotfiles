@@ -297,22 +297,30 @@
 #
 #   # cloudflared ingress, rendered by `dot remote tunnel render` into the
 #   # machine-local config.yml (terminal http_status:404 appended
-#   # automatically). The tunnel id is a UUID, not a secret.
+#   # automatically). The tunnel id is a UUID, not a secret. `dot remote
+#   # tunnel add` writes these entries; `tunnel remove` deletes one. Each
+#   # entry is Access-protected (an access table with the Access application's
+#   # team name and audience tag) or declared public (public = true, for a
+#   # site preview shown to visitors), never neither and never both. An agent
+#   # backend is never public.
 #   [data.remote_access.tunnel]
 #     id = "<machine-local tunnel id>"
 #
 #   [data.remote_access.tunnel.ingress.ssh]
 #     hostname = "<machine-local hostname>"
 #     service = "ssh://127.0.0.1:22"
-#
-#   [data.remote_access.tunnel.ingress.wsl]
-#     hostname = "<machine-local hostname>"
-#     service = "ssh://127.0.0.1:2222"
-#
-#   [data.remote_access.tunnel.ingress.rdp]
-#     hostname = "<machine-local hostname>"
-#     service = "rdp://127.0.0.1:3389"
+#   [data.remote_access.tunnel.ingress.ssh.access]
+#     team = "<Access team name>"
+#     aud = "<Access application audience tag>"
 #
 #   [data.remote_access.tunnel.ingress.opencode]
 #     hostname = "<machine-local hostname>"
 #     service = "http://127.0.0.1:4096"
+#   [data.remote_access.tunnel.ingress.opencode.access]
+#     team = "<Access team name>"
+#     aud = "<Access application audience tag>"
+#
+#   [data.remote_access.tunnel.ingress.preview]
+#     hostname = "<machine-local hostname>"
+#     service = "http://127.0.0.1:8100"
+#     public = true

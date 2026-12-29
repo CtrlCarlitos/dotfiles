@@ -53,8 +53,9 @@ usage: remote-access.ps1 <subcommand> [args]
 
 dot remote - personal remote access plumbing (#165). Tailscale provides
 connectivity; SSH/RDP provide remote access; tmux/psmux provide session
-persistence. Cloudflare Tunnel is the optional browser path, only behind
-Cloudflare Access.
+persistence. Cloudflare Tunnel is the optional browser path: behind
+Cloudflare Access, or declared public for a site preview (never an agent
+backend).
 
 subcommands:
   setup             idempotently configure this host's remote-access plumbing
@@ -69,6 +70,10 @@ subcommands:
   wsl-reconcile     re-sync the :2222 portproxy to the current WSL IP
   tunnel render     write the machine-local cloudflared config.yml
   tunnel validate   validate the local cloudflared config.yml
+  tunnel add NAME --hostname HOST --service URL (--public [--origin-down] | --access-team T --access-aud A)
+                    declare one hostname, create its DNS record, re-render
+  tunnel remove NAME
+                    delete the hostname's DNS record and its entry, re-render
 
 Config: [data.remote_access] in your machine-local chezmoi config.
 Manual provider steps are never automated by this script.
@@ -445,6 +450,11 @@ function Get-RemoteStatusCloudflare {
         Write-RemoteStatusOk ("cloudflared: tunnel config valid (${cfgPath})")
     } else {
         Write-RemoteStatusFail ("cloudflared: tunnel config invalid (${cfgPath}) (fix: dot remote tunnel render)")
+    }
+    # Every entry is declared public or Access-protected, never neither (#541).
+    $entries = Get-RemoteConfigValue (Get-RemoteAccessConfig) 'tunnel.ingress' $null
+    if (($null -ne $entries) -and @($entries.PSObject.Properties).Count -gt 0) {
+        $null = Invoke-RemoteTunnelPy -Arguments @('check')
     }
 }
 
@@ -1116,6 +1126,109 @@ function Test-TunnelConfig {
 }
 
 # ---------------------------------------------------------------------------
+# tunnel add/remove (#541) - the ra_tunnel_add/ra_tunnel_remove twins.
+# scripts/remote_tunnel.py owns what both twins do alike: the exposure rule
+# (public or Access-protected, never neither), the chezmoi.toml edit and the
+# DNS record delete through the token cloudflared keeps in cert.pem. This side
+# runs cloudflared and re-renders. A second add of the same entry changes
+# nothing: no TOML write, no DNS call (unless its record is missing), no render.
+# ---------------------------------------------------------------------------
+
+function Invoke-RemoteTunnelPy {
+    # Run the helper on the effective data, print its OK/WARN/FAIL lines with
+    # the doctor's markers, and return its exit code.
+    param([string[]]$Arguments)
+    $python = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
+    $config = Get-RemoteAccessConfig
+    $json = if ($null -eq $config) { '{}' } else { $config | ConvertTo-Json -Depth 30 -Compress }
+    $saved = $ErrorActionPreference
+    $savedEncoding = $OutputEncoding
+    try {
+        $ErrorActionPreference = 'Continue'
+        $OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $lines = @($json | & $python (Join-Path $PSScriptRoot 'remote_tunnel.py') @Arguments 2>&1)
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $saved; $OutputEncoding = $savedEncoding }
+    foreach ($line in $lines) {
+        $text = [string]$line
+        if ($text -eq '') { continue }
+        $parts = $text.Split([char[]]@([char]9), 2)
+        $body = if ($parts.Count -gt 1) { $parts[1] } else { '' }
+        switch ($parts[0]) {
+            'OK'    { Write-RemoteStatusOk $body }
+            'WARN'  { Write-RemoteStatusWarn $body }
+            'FAIL'  { Write-RemoteStatusFail $body }
+            default { Write-Host $text }
+        }
+    }
+    return $code
+}
+
+function Get-RemoteChezmoiConfigPath {
+    $path = Get-RemoteQuietOutput { & chezmoi execute-template '{{ .chezmoi.configFile }}' }
+    if (-not $path) { throw 'Cannot resolve the local chezmoi config path' }
+    return $path
+}
+
+function Write-TunnelServiceNote {
+    # A registered connector reads its own copy of the config, so a changed
+    # ingress reaches it only through the service step.
+    if ($null -ne (Get-Service -Name cloudflared -ErrorAction SilentlyContinue)) {
+        Write-RemoteStatusWarn 'cloudflared service: registered - it serves the new ingress only after its config is refreshed and it restarts (elevated)'
+    }
+}
+
+function Add-TunnelIngress {
+    param([string[]]$Arguments)
+    $usage = 'usage: dot remote tunnel add NAME --hostname HOST --service URL (--public [--origin-down] | --access-team T --access-aud A)'
+    if ($Arguments.Count -lt 1 -or ([string]$Arguments[0]).StartsWith('-')) { throw $usage }
+    $name = [string]$Arguments[0]
+    if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) { throw 'tunnel add: cloudflared is not installed' }
+    $configPath = Get-RemoteChezmoiConfigPath
+    $code = Invoke-RemoteTunnelPy -Arguments (@('add') + $Arguments + @('--config', $configPath))
+    $route = $false
+    if ($code -eq 0) {
+        $route = $true
+    } elseif ($code -eq 3) {
+        # Already declared: create the record only when it is missing.
+        $route = ((Invoke-RemoteTunnelPy -Arguments @('dns-check', $name)) -eq 4)
+    } else {
+        return $false
+    }
+    $config = Get-RemoteAccessConfig
+    $id = Get-RemoteConfigValue $config 'tunnel.id' ''
+    $hostname = Get-RemoteConfigValue $config "tunnel.ingress.${name}.hostname" ''
+    if ($route) {
+        $null = Get-RemoteQuietOutput { & cloudflared tunnel route dns $id $hostname }
+        if ($LASTEXITCODE -ne 0) {
+            Write-RemoteStatusFail "${hostname}: cloudflared tunnel route dns failed (check: cloudflared tunnel login, and that the zone is on this account)"
+            return $false
+        }
+        Write-RemoteStatusOk "${hostname}: DNS record created"
+    }
+    if ($code -ne 0) { return $true }
+    Write-TunnelConfig
+    if (-not (Test-TunnelConfig)) { return $false }
+    Write-TunnelServiceNote
+    return $true
+}
+
+function Remove-TunnelIngress {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'tunnel remove is the explicit intent carrier and a non-interactive run must never prompt (twin parity, invariant #10)')]
+    param([string[]]$Arguments)
+    if ($Arguments.Count -ne 1 -or [string]::IsNullOrEmpty($Arguments[0])) { throw 'usage: dot remote tunnel remove NAME' }
+    $configPath = Get-RemoteChezmoiConfigPath
+    $code = Invoke-RemoteTunnelPy -Arguments @('remove', [string]$Arguments[0], '--config', $configPath)
+    if ($code -eq 3) { return $true }
+    if ($code -ne 0 -and $code -ne 1) { return $false }
+    # The entry is gone either way (exit 1: its record was not deleted).
+    Write-TunnelConfig
+    if (-not (Test-TunnelConfig)) { return $false }
+    Write-TunnelServiceNote
+    return ($code -eq 0)
+}
+
+# ---------------------------------------------------------------------------
 # setup - the Windows arm of `dot remote setup` (spec section 6). Prerequisites
 # are checked, never installed (the installer groups own installation); an
 # unauthenticated Tailscale prints the issue's ACTION REQUIRED block and
@@ -1455,6 +1568,8 @@ function Invoke-RemoteAccess {
             switch ($mode) {
                 'render'   { Write-TunnelConfig }
                 'validate' { if (-not (Test-TunnelConfig)) { exit 1 } }
+                'add'      { if (-not (Add-TunnelIngress -Arguments @($Rest | Select-Object -Skip 1))) { exit 1 } }
+                'remove'   { if (-not (Remove-TunnelIngress -Arguments @($Rest | Select-Object -Skip 1))) { exit 1 } }
                 default    { Write-RemoteUsage; exit 2 }
             }
         }

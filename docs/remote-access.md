@@ -5,7 +5,8 @@ scripts/remote-access.ps1 on the Windows host) sets up, reports on, and
 repairs the machine-local plumbing for private remote access: Tailscale
 provides connectivity, SSH/RDP provide remote access, tmux provides session
 persistence, and a Cloudflare tunnel gated by Cloudflare Access is the
-optional browser path. The scripts configure the host; provider-side steps
+optional browser path (a hostname may instead be declared public, for a site
+preview that is never an agent backend). The scripts configure the host; provider-side steps
 stay manual. This guide is the map between the two.
 
 ## 1. Scope and non-goals
@@ -34,6 +35,13 @@ Agent web services (OpenCode and similar backends) stay private:
   `OPENCODE_SERVER_PASSWORD` stays set even when only the tailnet can reach
   the port.
 - An OpenCode listener may ride Tailscale Serve or a Cloudflare tunnel only behind Cloudflare Access.
+
+A tunnel hostname is one of two kinds, and its entry says which (see
+[section 10](#10-dot-remote-tunnel-render-validate-add-and-remove)):
+Access-protected, the kind every agent web service uses, or declared public,
+for a site preview shown to people who have no account, such as a client
+looking at a website under development. A public entry is never an agent
+backend.
 
 Windows and WSL instances are separate backends; each declares its own
 `environment` and port under `[data.remote_access.services]` (example ports:
@@ -73,8 +81,9 @@ never automates provider authentication:
 - `cloudflared tunnel login`, then `cloudflared tunnel create <name>` — the
   resulting credential file `~/.cloudflared/<tunnel-id>.json` is machine-local
   and is never committed.
-- Create one Cloudflare Access application and allow policy per exposed
-  hostname, with MFA enforced by your identity provider.
+- Create one Cloudflare Access application and allow policy per
+  Access-protected hostname, with MFA enforced by your identity provider. Its
+  team name and audience tag go into the hostname's `access` table.
 - Register the cloudflared service as an elevated manual step:
   `cloudflared service install`.
 - On the Windows host the installer's own post-install notes cover the same
@@ -207,7 +216,7 @@ value this manages; it never sets an unset one.
   removed (logins fall back to `cmd.exe`): sshd refuses every login while
   `DefaultShell` names a missing file.
 
-## 10. `dot remote tunnel render` and `tunnel validate`
+## 10. `dot remote tunnel` render, validate, add and remove
 
 `tunnel render` writes the machine-local cloudflared `config.yml` from
 `[data.remote_access.tunnel]`: one ingress pair per declared
@@ -224,6 +233,77 @@ ingress:
     service: http://127.0.0.1:4096
   - service: http_status:404
 ```
+
+### Adding and removing a hostname
+
+With the tunnel created and its id set under `[data.remote_access.tunnel]`,
+one command declares a hostname:
+
+```sh
+dot remote tunnel add preview --hostname <hostname> --service http://127.0.0.1:8100 --public
+dot remote tunnel add staff --hostname <hostname> --service http://127.0.0.1:4096 \
+    --access-team <Access team name> --access-aud <Access application audience tag>
+dot remote tunnel remove preview
+```
+
+`tunnel add` writes the entry into your chezmoi.toml (a backup is kept beside
+it; a concurrent edit is refused), creates the DNS record with `cloudflared
+tunnel route dns`, re-renders and validates `config.yml`. The origin must be
+`scheme://127.0.0.1:PORT`. Running the same `add` again changes nothing: no
+write, no DNS call unless the record is missing, no render. The same name with
+other settings is refused; remove it first.
+
+`tunnel remove` deletes the hostname's DNS record, then the entry, then
+re-renders. cloudflared cannot delete records, so this goes through the
+Cloudflare API with the token cloudflared stored in `~/.cloudflared/cert.pem`
+at `cloudflared tunnel login` (the token is read, never printed). Only a
+`CNAME` that points at this tunnel is deleted. When the API refuses or cannot
+be reached, the entry is still removed and the command exits 1, naming the
+dashboard step (DNS > Records > the hostname).
+
+A cloudflared service already registered reads its own copy of the config, so
+`add` and `remove` say when it still has to be refreshed.
+
+### Public or Access-protected, never neither
+
+Each entry declares its kind:
+
+```toml
+[data.remote_access.tunnel.ingress.staff]
+  hostname = "<hostname>"
+  service  = "http://127.0.0.1:4096"
+
+[data.remote_access.tunnel.ingress.staff.access]
+  team = "<Access team name>"
+  aud  = "<Access application audience tag>"
+
+[data.remote_access.tunnel.ingress.preview]
+  hostname = "<hostname>"
+  service  = "http://127.0.0.1:8100"
+  public   = true
+```
+
+`status` FAILs an entry that has neither, or both, or an `access` table
+without `team` and `aud`, and `tunnel add` refuses a name without `--public`
+or the two Access flags. `fix` never adds a hostname. The `access` table is a
+declaration only: `status` reports it as "Access-protected by declaration";
+checking that the Access application really guards the hostname is
+[#420](https://github.com/CtrlCarlitos/dotfiles/issues/420)'s work.
+
+A public entry must be a website, and its origin is asked once. `tunnel add
+--public` sends one GET to the `service` URL and follows no redirects. It
+refuses a non-http(s) service, and it refuses an origin that answers with
+`X-Requires-Access: 1`: an app that sends that header has sign-in and must be
+protected by Access. An origin that does not answer is refused too, because
+its kind cannot be checked. When the app is simply not running yet, pass
+`--origin-down` to declare it anyway, with a warning. `status` asks again on
+every run. It FAILs a public entry whose origin sends the header, and WARNs
+when that origin does not answer.
+
+**Migration:** an entry written before this has neither field. Add the
+`access` table (its Access application's team name and audience tag), or
+`public = true` if the hostname really is a public site preview. Until then
+`status` FAILs it; nothing is removed or disabled.
 
 ## 11. tmux session persistence
 
@@ -349,5 +429,5 @@ forwarding.
 Keep credentials and keys machine-local. Rotate dedicated login keys, review
 tailnet ACLs and service logs, revoke vendor remote sessions, and check that
 unattended hosts still have their expected power, network, disk, and recovery
-path. Remove Tailscale Serve mappings and Cloudflare hostname ingress when
-they are no longer needed.
+path. Remove Tailscale Serve mappings and Cloudflare hostname ingress
+(`dot remote tunnel remove NAME`) when they are no longer needed.
