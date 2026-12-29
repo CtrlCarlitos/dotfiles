@@ -14,9 +14,16 @@ platform:
   remove NAME      delete the entry's DNS record (Cloudflare API, with the token
                    cloudflared stored in cert.pem) and the entry
   dns-check NAME   is the entry's DNS record there (read-only API lookup)
+  system-stage     copy cert.pem, the tunnel credentials and the rendered
+                   config.yml from the user's .cloudflared into the directory a
+                   system service reads, with credentials-file pointing at the
+                   copy; files already identical are not rewritten
+  connections      count the live connections in `cloudflared tunnel info
+                   --output json` (stdin); prints the number
 
-Effective remote_access JSON (`chezmoi data`) arrives on stdin, as for
-remote_keys.py. Lines for a person go to stdout as `OK|WARN|FAIL<TAB>text`; the
+For check, add, remove and dns-check the effective remote_access JSON
+(`chezmoi data`) arrives on stdin, as for remote_keys.py; system-stage reads
+no stdin, so it also runs elevated where chezmoi is not available. Lines for a person go to stdout as `OK|WARN|FAIL<TAB>text`; the
 twin prints them with its own markers. Exit codes: 0 done (or a clean check),
 1 refused or failed, 3 nothing to change, 4 record absent, 5 check unavailable.
 No output ever carries the API token, the cert, or the credentials file.
@@ -416,6 +423,78 @@ def dns_delete(host, tunnel_id):
     return 0
 
 
+TUNNEL_LINE = re.compile(r"^tunnel:[ \t]*([0-9A-Fa-f-]{36})[ \t]*$", re.M)
+CREDENTIALS_LINE = re.compile(r"^credentials-file:.*$", re.M)
+
+
+def _write_private(target, content, secret):
+    """Atomic replace; a secret is 0600 before it holds any bytes (POSIX)."""
+    tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o600 if secret else 0o644)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def system_stage(args):
+    source, dest = Path(args.source_dir), Path(args.dest_dir)
+    config = source / "config.yml"
+    # Run as root, a symlink here would copy whatever it points at.
+    for name in ("config.yml", "cert.pem"):
+        if (source / name).is_symlink():
+            raise Refused(f"{source / name} is a symbolic link; the service copies only regular files")
+    if not config.is_file():
+        raise Refused(f"{config} is missing (run: dot remote tunnel render)")
+    text = config.read_text(encoding="utf-8")
+    match = TUNNEL_LINE.search(text)
+    if not match:
+        raise Refused(f"{config} has no tunnel id line (run: dot remote tunnel render)")
+    tunnel_id = match.group(1)
+    cert, credentials = source / "cert.pem", source / f"{tunnel_id}.json"
+    if credentials.is_symlink():
+        raise Refused(f"{credentials} is a symbolic link; the service copies only regular files")
+    for path, hint in ((cert, "cloudflared tunnel login"), (credentials, "cloudflared tunnel create")):
+        if not path.is_file():
+            raise Refused(f"{path} is missing (operator step: {hint})")
+    staged_credentials = dest / credentials.name
+    # A function replacement: a Windows path's backslashes are not escapes.
+    staged, count = CREDENTIALS_LINE.subn(lambda _: f"credentials-file: {staged_credentials}", text)
+    if count != 1:
+        raise Refused(f"{config} must have exactly one credentials-file line (run: dot remote tunnel render)")
+    dest.mkdir(parents=True, exist_ok=True)
+    changed = 0
+    for target, content, secret in ((dest / "cert.pem", cert.read_bytes(), True),
+                                    (staged_credentials, credentials.read_bytes(), True),
+                                    (dest / "config.yml", staged.encode("utf-8"), False)):
+        loose = secret and os.name == "posix" and target.is_file() and target.stat().st_mode & 0o077
+        if target.is_file() and target.read_bytes() == content and not loose:
+            continue
+        _write_private(target, content, secret)
+        say("OK", f"{target}: staged")
+        changed += 1
+    if not changed:
+        say("OK", f"{dest}: cert, credentials and config already current")
+        return UNCHANGED
+    return 0
+
+
+def connections(raw):
+    """Live connections across every connector; pending reconnects do not count."""
+    info = json.loads(raw or "{}")
+    total = 0
+    for connector in info.get("conns") or []:
+        for conn in (connector or {}).get("conns") or []:
+            if not (conn or {}).get("is_pending_reconnect"):
+                total += 1
+    print(total)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -434,7 +513,15 @@ def main():
     p_remove.add_argument("--config", required=True)
     p_dns = sub.add_parser("dns-check")
     p_dns.add_argument("name")
+    p_stage = sub.add_parser("system-stage")
+    p_stage.add_argument("--source-dir", required=True)
+    p_stage.add_argument("--dest-dir", required=True)
+    sub.add_parser("connections")
     args = parser.parse_args()
+    if args.action == "system-stage":
+        return system_stage(args)
+    if args.action == "connections":
+        return connections(sys.stdin.buffer.read().decode("utf-8-sig"))
     remote = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
     if args.action == "check":
         return check(remote)

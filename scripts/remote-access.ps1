@@ -74,6 +74,11 @@ subcommands:
                     declare one hostname, create its DNS record, re-render
   tunnel remove NAME
                     delete the hostname's DNS record and its entry, re-render
+  tunnel service    register or repair the cloudflared service so it connects:
+                    unelevated, render and validate, then print the one
+                    elevated command; elevated, stage cert, credentials and
+                    config in the system profile, point the service at it,
+                    restart it and verify its connections
 
 Config: [data.remote_access] in your machine-local chezmoi config.
 Manual provider steps are never automated by this script.
@@ -1174,7 +1179,7 @@ function Write-TunnelServiceNote {
     # A registered connector reads its own copy of the config, so a changed
     # ingress reaches it only through the service step.
     if ($null -ne (Get-Service -Name cloudflared -ErrorAction SilentlyContinue)) {
-        Write-RemoteStatusWarn 'cloudflared service: registered - it serves the new ingress only after its config is refreshed and it restarts (elevated)'
+        Write-RemoteStatusWarn 'cloudflared service: registered - it serves the change after: dot remote tunnel service (elevated)'
     }
 }
 
@@ -1229,6 +1234,172 @@ function Remove-TunnelIngress {
 }
 
 # ---------------------------------------------------------------------------
+# tunnel service (#541) - the ra_tunnel_service twin: a connector that
+# verifiably connects. The service runs as SYSTEM and reads its profile
+# (systemprofile\.cloudflared), while login, create and render all write to
+# the user profile; Cloudflare's own Windows procedure copies the cert, the
+# credentials and the config across and points the service's ImagePath at
+# that config. remote_tunnel.py system-stage does the copy (files already
+# identical are not rewritten). The service is restarted when anything
+# changed or it is not connected - a stop stuck in STOP_PENDING is ended -
+# and the connections are then read from Cloudflare's side. Unelevated, the
+# user's half runs (render, validate) and the one elevated command is
+# printed. RA_TUNNEL_SYSTEM_DIR and RA_TUNNEL_SOURCE_DIR are the seams; the
+# registry, elevation and executable lookups are functions the tests replace.
+# ---------------------------------------------------------------------------
+
+function Test-RemoteElevated {
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { return $false }
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-TunnelCloudflaredExe {
+    $cmd = Get-Command cloudflared -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $cmd) { return '' }
+    return [string]$cmd.Source
+}
+
+function Get-TunnelServiceImagePath {
+    $item = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\cloudflared' -Name ImagePath -ErrorAction SilentlyContinue
+    if ($null -eq $item) { return '' }
+    return [string]$item.ImagePath
+}
+
+function Set-TunnelServiceImagePath {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'called only by tunnel service, the explicit intent carrier; a non-interactive run must never prompt (twin parity, invariant #10)')]
+    param([string]$Value)
+    Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\cloudflared' -Name ImagePath -Value $Value
+}
+
+function Get-TunnelServicePid {
+    $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='cloudflared'" -ErrorAction SilentlyContinue
+    if ($null -eq $svc) { return 0 }
+    return [int]$svc.ProcessId
+}
+
+function Get-TunnelConnectionCount {
+    # Live connections Cloudflare reports for the tunnel, read with the
+    # staged cert; 0 when the lookup cannot run.
+    param([string]$TunnelId, [string]$SystemDir)
+    $python = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
+    $helper = Join-Path $PSScriptRoot 'remote_tunnel.py'
+    $originCert = Join-Path $SystemDir 'cert.pem'
+    $saved = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $info = @(& cloudflared tunnel --origincert $originCert info --output json $TunnelId 2>$null) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($info)) { return 0 }
+        $count = @($info | & $python $helper connections 2>$null) -join ''
+        if ($LASTEXITCODE -ne 0) { return 0 }
+    } catch {
+        return 0
+    } finally { $ErrorActionPreference = $saved }
+    $n = 0
+    if (-not [int]::TryParse(([string]$count).Trim(), [ref]$n)) { return 0 }
+    return $n
+}
+
+function Wait-TunnelConnected {
+    param([string]$TunnelId, [string]$SystemDir, [int]$Tries = 0)
+    if ($Tries -le 0) { $Tries = 15; if ($env:RA_TUNNEL_WAIT_TRIES) { $Tries = [int]$env:RA_TUNNEL_WAIT_TRIES } }
+    $step = 2; if ($null -ne $env:RA_TUNNEL_WAIT_STEP) { $step = [int]$env:RA_TUNNEL_WAIT_STEP }
+    $n = 0
+    for ($i = 0; $i -lt $Tries; $i++) {
+        $n = Get-TunnelConnectionCount -TunnelId $TunnelId -SystemDir $SystemDir
+        if ($n -gt 0) { break }
+        if ($i -lt $Tries - 1) { Start-Sleep -Seconds $step }
+    }
+    return $n
+}
+
+function Restart-TunnelService {
+    # Stop, ending a stop stuck in STOP_PENDING, then start.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'called only by tunnel service, the explicit intent carrier; a non-interactive run must never prompt (twin parity, invariant #10)')]
+    param()
+    $step = 1; if ($null -ne $env:RA_TUNNEL_WAIT_STEP) { $step = [int]$env:RA_TUNNEL_WAIT_STEP }
+    $svc = Get-Service -Name cloudflared -ErrorAction SilentlyContinue
+    if ([string]$svc.Status -ne 'Stopped') {
+        try { Stop-Service -Name cloudflared -NoWait -ErrorAction Stop } catch { Write-Verbose 'stop request refused; checking state' }
+        for ($i = 0; $i -lt 20; $i++) {
+            if ([string](Get-Service -Name cloudflared).Status -eq 'Stopped') { break }
+            Start-Sleep -Seconds $step
+        }
+        if ([string](Get-Service -Name cloudflared).Status -ne 'Stopped') {
+            $servicePid = Get-TunnelServicePid
+            if ($servicePid -gt 0) { Stop-Process -Id $servicePid -Force -ErrorAction SilentlyContinue }
+            Write-RemoteStatusWarn 'cloudflared service: a stop stuck in STOP_PENDING was ended'
+            for ($i = 0; $i -lt 10; $i++) {
+                if ([string](Get-Service -Name cloudflared).Status -eq 'Stopped') { break }
+                Start-Sleep -Seconds $step
+            }
+        }
+    }
+    Start-Service -Name cloudflared
+}
+
+function Invoke-TunnelService {
+    # Returns $true when the service is registered, current and connected.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'tunnel service is the explicit intent carrier and a non-interactive run must never prompt (twin parity, invariant #10)')]
+    param()
+    $exe = Get-TunnelCloudflaredExe
+    if ([string]::IsNullOrEmpty($exe)) { throw 'tunnel service: cloudflared is not installed' }
+    Write-TunnelConfig
+    if (-not (Test-TunnelConfig)) { return $false }
+    if (-not (Test-RemoteElevated)) {
+        Write-Host 'ACTION REQUIRED (elevated):'
+        Write-Host '    from a PowerShell run as administrator: dot remote tunnel service'
+        return $false
+    }
+    $source = $env:RA_TUNNEL_SOURCE_DIR
+    if ([string]::IsNullOrEmpty($source)) { $source = Join-Path (Get-RemoteHome) '.cloudflared' }
+    $systemDir = $env:RA_TUNNEL_SYSTEM_DIR
+    if ([string]::IsNullOrEmpty($systemDir)) { $systemDir = Join-Path $env:SystemRoot 'System32\config\systemprofile\.cloudflared' }
+    $code = Invoke-RemoteTunnelPy -Arguments @('system-stage', '--source-dir', $source, '--dest-dir', $systemDir)
+    if ($code -ne 0 -and $code -ne 3) { return $false }
+    $changed = ($code -eq 0)
+    $systemConfig = Join-Path $systemDir 'config.yml'
+    $match = Select-String -LiteralPath $systemConfig -Pattern '^tunnel:\s*([0-9A-Fa-f-]{36})\s*$' | Select-Object -First 1
+    if ($null -eq $match) { Write-RemoteStatusFail "cloudflared service: no tunnel id in ${systemConfig}"; return $false }
+    $tunnelId = $match.Matches[0].Groups[1].Value
+    if ($null -eq (Get-Service -Name cloudflared -ErrorAction SilentlyContinue)) {
+        $null = Get-RemoteQuietOutput { & cloudflared service install }
+        if ($null -eq (Get-Service -Name cloudflared -ErrorAction SilentlyContinue)) {
+            Write-RemoteStatusFail 'cloudflared service: install failed (run: cloudflared service install, elevated)'
+            return $false
+        }
+        Write-RemoteStatusOk 'cloudflared service: registered'
+        $changed = $true
+    }
+    $imagePath = "`"${exe}`" --config `"${systemConfig}`" tunnel run"
+    if ((Get-TunnelServiceImagePath) -ne $imagePath) {
+        Set-TunnelServiceImagePath -Value $imagePath
+        Write-RemoteStatusOk "cloudflared service: command line points at ${systemConfig}"
+        $changed = $true
+    }
+    if ([string](Get-Service -Name cloudflared).StartType -ne 'Automatic') {
+        Set-Service -Name cloudflared -StartupType Automatic
+        Write-RemoteStatusOk 'cloudflared service: starts automatically'
+    }
+    if (-not $changed -and [string](Get-Service -Name cloudflared).Status -eq 'Running') {
+        $n = Wait-TunnelConnected -TunnelId $tunnelId -SystemDir $systemDir -Tries 1
+        if ($n -gt 0) {
+            Write-RemoteStatusOk "cloudflared service: connected (${n} connections), nothing to change"
+            return $true
+        }
+    }
+    Restart-TunnelService
+    Write-RemoteStatusOk 'cloudflared service: restarted'
+    $n = Wait-TunnelConnected -TunnelId $tunnelId -SystemDir $systemDir
+    if ($n -gt 0) {
+        Write-RemoteStatusOk "cloudflared service: connected (${n} connections)"
+        return $true
+    }
+    Write-RemoteStatusFail 'cloudflared service: running but no tunnel connections (Event Viewer > Windows Logs > Application, source cloudflared)'
+    return $false
+}
+
+# ---------------------------------------------------------------------------
 # setup - the Windows arm of `dot remote setup` (spec section 6). Prerequisites
 # are checked, never installed (the installer groups own installation); an
 # unauthenticated Tailscale prints the issue's ACTION REQUIRED block and
@@ -1272,7 +1443,7 @@ function Invoke-RemoteSetup {
     # Prerequisites: presence checks only (spec section 6). cloudflared's
     # service registration stays a printed elevated manual step.
     if (Get-Command cloudflared -ErrorAction SilentlyContinue) {
-        Write-RemoteStatusOk 'cloudflared: present (service registration stays manual: cloudflared service install)'
+        Write-RemoteStatusOk 'cloudflared: present (register the service: dot remote tunnel service, elevated)'
     } else {
         Write-RemoteStatusWarn 'cloudflared: not installed (manual: install cloudflared before using the browser path)'
     }
@@ -1570,6 +1741,7 @@ function Invoke-RemoteAccess {
                 'validate' { if (-not (Test-TunnelConfig)) { exit 1 } }
                 'add'      { if (-not (Add-TunnelIngress -Arguments @($Rest | Select-Object -Skip 1))) { exit 1 } }
                 'remove'   { if (-not (Remove-TunnelIngress -Arguments @($Rest | Select-Object -Skip 1))) { exit 1 } }
+                'service'  { if (-not (Invoke-TunnelService)) { exit 1 } }
                 default    { Write-RemoteUsage; exit 2 }
             }
         }

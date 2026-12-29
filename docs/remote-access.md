@@ -37,7 +37,7 @@ Agent web services (OpenCode and similar backends) stay private:
 - An OpenCode listener may ride Tailscale Serve or a Cloudflare tunnel only behind Cloudflare Access.
 
 A tunnel hostname is one of two kinds, and its entry says which (see
-[section 10](#10-dot-remote-tunnel-render-validate-add-and-remove)):
+[section 10](#10-dot-remote-tunnel-render-validate-add-remove-and-service)):
 Access-protected, the kind every agent web service uses, or declared public,
 for a site preview shown to people who have no account, such as a client
 looking at a website under development. A public entry is never an agent
@@ -84,8 +84,9 @@ never automates provider authentication:
 - Create one Cloudflare Access application and allow policy per
   Access-protected hostname, with MFA enforced by your identity provider. Its
   team name and audience tag go into the hostname's `access` table.
-- Register the cloudflared service as an elevated manual step:
-  `cloudflared service install`.
+- Run `dot remote tunnel service` elevated once the tunnel exists (section
+  10). Elevation stays with you: unelevated, it prints the one elevated
+  command and exits.
 - On the Windows host the installer's own post-install notes cover the same
   two steps, but only while they are still true: `[Post-Install] Tailscale is
   not connected` (when `tailscale status` fails; `remote_access` group) and
@@ -216,7 +217,7 @@ value this manages; it never sets an unset one.
   removed (logins fall back to `cmd.exe`): sshd refuses every login while
   `DefaultShell` names a missing file.
 
-## 10. `dot remote tunnel` render, validate, add and remove
+## 10. `dot remote tunnel` render, validate, add, remove and service
 
 `tunnel render` writes the machine-local cloudflared `config.yml` from
 `[data.remote_access.tunnel]`: one ingress pair per declared
@@ -262,7 +263,45 @@ be reached, the entry is still removed and the command exits 1, naming the
 dashboard step (DNS > Records > the hostname).
 
 A cloudflared service already registered reads its own copy of the config, so
-`add` and `remove` say when it still has to be refreshed.
+`add` and `remove` say when it still has to be refreshed: run `dot remote
+tunnel service` again.
+
+### Running the connector as a service
+
+The service does not run as you. On Windows it runs as SYSTEM and reads the
+system profile (`C:\Windows\System32\config\systemprofile\.cloudflared`); on
+Linux it runs as root and reads `/etc/cloudflared`. `login`, `create` and
+`render` all write to your own `~/.cloudflared`. A service installed with a
+bare `cloudflared service install` therefore finds no config: it shows as
+running with zero tunnel connections.
+
+```sh
+dot remote tunnel service          # unelevated: render, validate, print the elevated command
+sudo bash <repo>/scripts/remote-access.sh tunnel service    # Linux, elevated
+dot remote tunnel service          # Windows, from a PowerShell run as administrator
+```
+
+The elevated run follows Cloudflare's own Windows procedure, and does the same
+on Linux:
+
+1. It copies `cert.pem`, `<tunnel-id>.json` and the rendered `config.yml` into
+   the service's directory. The copied config's `credentials-file` points at
+   the copied credentials. On Linux the cert and the credentials are `0600`.
+   Files already identical are not rewritten.
+2. It registers the service if it is missing (`cloudflared service install`).
+   On Windows it then sets the service command line (the `ImagePath` under
+   `HKLM\SYSTEM\CurrentControlSet\Services\cloudflared`) to `cloudflared.exe
+   --config <system profile>\config.yml tunnel run`. On Linux a unit that
+   reads another config is a FAIL that names the fix. Either way the service
+   is set to start at boot.
+3. It restarts the service when anything changed, or when it is not running
+   or not connected. On Windows a stop stuck in `STOP_PENDING` is ended.
+4. It asks Cloudflare (`cloudflared tunnel info`, with the copied cert) how
+   many connections the tunnel has, for up to 30 seconds. It is OK only when
+   there is at least one. A healthy service with nothing to copy is verified,
+   not restarted.
+
+macOS is not covered: register cloudflared there by hand.
 
 ### Public or Access-protected, never neither
 
