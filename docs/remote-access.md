@@ -157,8 +157,10 @@ checked" and why; it is never shown as OK.
 
 `tunnel add` and `tunnel remove` flush this machine's DNS cache after a
 record changes: `ipconfig /flushdns` on Windows, `resolvectl flush-caches` on
-Linux with systemd-resolved. A router's resolver keeps its answer until the
-TTL ends.
+Linux with systemd-resolved. Windows lets only an elevated terminal flush, and
+Linux may refuse an unprivileged one, so an unelevated `add` warns instead;
+`tunnel service`, which runs elevated, flushes again once the connector is
+connected. A router's resolver keeps its answer until the TTL ends.
 
 ## 7. `dot remote fix`
 

@@ -139,10 +139,15 @@ case "\$*" in
 esac
 exit 0
 EOF
+cat >"$sh_dir/bin/resolvectl" <<EOF
+#!/usr/bin/env bash
+printf 'resolvectl %s\n' "\$*" >>"$state/calls"
+exit 0
+EOF
 chmod +x "$sh_dir/bin/"*
 sh_path="$scratch_sh/sh/bin:$PATH"
 # Never reach the real tools: this twin restarts services as root.
-for tool in chezmoi id systemctl cloudflared; do
+for tool in chezmoi id systemctl cloudflared resolvectl; do
     resolved="$(PATH="$sh_path" command -v "$tool" || true)"
     [ "$resolved" = "$scratch_sh/sh/bin/$tool" ] || { fail "stub $tool must shadow the real one (resolved: ${resolved:-none}); nothing run"; finish; }
 done
@@ -162,6 +167,7 @@ grep -Fq "sudo bash $repo_root/scripts/remote-access.sh tunnel service" <<<"$out
 grep -Fq 'tunnel config valid' <<<"$out" && pass || fail "sh service: unelevated must render and validate first ($out)"
 [ ! -e "$sysdir" ] && pass || fail "sh service: unelevated must not stage anything"
 [ "$(service_calls)" = 0 ] && pass || fail "sh service: unelevated must not touch the service ($(cat "$state/calls"))"
+grep -Fxq 'resolvectl flush-caches' "$state/calls" && fail "sh service: unelevated must not flush the DNS cache" || pass
 
 printf '0\n' >"$state/uid"
 : >"$state/connects"
@@ -174,12 +180,14 @@ grep -Fxq 'systemctl enable cloudflared' "$state/calls" && pass || fail "sh serv
 grep -Fxq 'systemctl restart cloudflared' "$state/calls" && pass || fail "sh service: the service must be restarted"
 grep -Fq "info --output json $tunnel_id" "$state/calls" && pass || fail "sh service: connections must be read from Cloudflare"
 grep -Fq "connected (2 connections)" <<<"$out" && pass || fail "sh service: must report the connections ($out)"
+grep -Fxq 'resolvectl flush-caches' "$state/calls" && pass || fail "sh service: once connected it must flush the DNS cache ($(cat "$state/calls"))"
 
 : >"$state/calls"
 sh_run
 [ "$rc" -eq 0 ] && pass || fail "sh service: a second run must exit 0 (got $rc: $out)"
 [ "$(service_calls)" = 0 ] && pass || fail "sh service: a healthy second run must not restart or reinstall ($(cat "$state/calls"))"
 grep -Fq 'nothing to change' <<<"$out" && pass || fail "sh service: a second run must say nothing changed ($out)"
+grep -Fxq 'resolvectl flush-caches' "$state/calls" && pass || fail "sh service: a healthy second run still flushes (after an unelevated add)"
 
 rm -f "$state/connects" "$state/connected"
 sh_run
@@ -247,7 +255,8 @@ function Stop-Service {
 function Stop-Process { [CmdletBinding()] param([int]$Id, [switch]$Force) Add-StubCall "stop-process $Id"; $st = Get-StubState; $st.status = 'Stopped'; Set-StubState $st }
 function Start-Service { [CmdletBinding()] param([string]$Name) Add-StubCall 'start-service'; $st = Get-StubState; $st.status = 'Running'; $st.connected = [bool]$st.connects; Set-StubState $st }
 function Start-Sleep { [CmdletBinding()] param([int]$Seconds) }
-foreach ($tool in 'chezmoi', 'cloudflared', 'Get-Service', 'Stop-Service', 'Start-Service', 'Stop-Process', 'Set-Service') {
+function ipconfig { Add-StubCall ('ipconfig ' + ($args -join ' ')); $global:LASTEXITCODE = 0 }
+foreach ($tool in 'chezmoi', 'cloudflared', 'ipconfig', 'Get-Service', 'Stop-Service', 'Start-Service', 'Stop-Process', 'Set-Service') {
     if ((Get-Command $tool).CommandType -ne 'Function') { Write-Host "STUB-MISSING=$tool"; exit 3 }
 }
 $ok = Invoke-TunnelService
@@ -282,6 +291,7 @@ EOF
     [ "$(ps_get startType)" = Automatic ] && pass || fail "ps service: the service must start automatically"
     grep -Fxq 'start-service' "$ps_dir/calls" && pass || fail "ps service: the service must be started"
     grep -Fq 'connected (4 connections)' <<<"$out" && pass || fail "ps service: must report the connections ($out)"
+    grep -Fxq 'ipconfig /flushdns' "$ps_dir/calls" && pass || fail "ps service: once connected it must flush the DNS cache ($(cat "$ps_dir/calls"))"
     cmp -s "$ps_dir/home/.cloudflared/cert.pem" "$ps_dir/systemprofile/cert.pem" && pass || fail "ps service: cert.pem must be staged"
 
     ps_run
@@ -289,6 +299,7 @@ EOF
     grep -qE '^(stop-service|start-service|imagepath|cloudflared service install)' "$ps_dir/calls" &&
         fail "ps service: a healthy second run must change nothing ($(cat "$ps_dir/calls"))" || pass
     grep -Fq 'nothing to change' <<<"$out" && pass || fail "ps service: a second run must say nothing changed ($out)"
+    grep -Fxq 'ipconfig /flushdns' "$ps_dir/calls" && pass || fail "ps service: a healthy second run still flushes (after an unelevated add)"
 
     "$python" - "$ps_dir/state.json" <<'EOF'
 import json, sys

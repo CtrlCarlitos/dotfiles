@@ -1267,7 +1267,9 @@ function Format-RemotePlural {
 function Clear-RemoteDnsCache {
     # After a record changes, drop this machine's cached answers so a stale
     # "no such name" does not outlive the change (the ra_dns_flush twin).
-    # RA_DNS_FLUSH=0 turns it off (the tests).
+    # Windows lets only an elevated process flush, so an unelevated add or
+    # remove says where the flush happens: tunnel service, which runs elevated
+    # and flushes once connected. RA_DNS_FLUSH=0 turns it off (the tests).
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'called only by tunnel add/remove, the explicit intent carriers; a non-interactive run must never prompt (twin parity, invariant #10)')]
     param()
     if ($env:RA_DNS_FLUSH -eq '0') { return }
@@ -1276,7 +1278,7 @@ function Clear-RemoteDnsCache {
     if ($LASTEXITCODE -eq 0) {
         Write-RemoteStatusOk 'local DNS cache flushed'
     } else {
-        Write-RemoteStatusWarn 'local DNS cache: not flushed (run: ipconfig /flushdns)'
+        Write-RemoteStatusWarn 'local DNS cache: not flushed - Windows flushes it only elevated (dot remote tunnel service flushes it; or, in an elevated terminal: ipconfig /flushdns)'
     }
 }
 
@@ -1417,6 +1419,7 @@ function Invoke-TunnelService {
         $n = Wait-TunnelConnected -TunnelId $tunnelId -SystemDir $systemDir -Tries 1
         if ($n -gt 0) {
             Write-RemoteStatusOk "cloudflared service: connected ($(Format-RemotePlural $n 'connection')), nothing to change"
+            Clear-RemoteDnsCache
             return $true
         }
     }
@@ -1425,6 +1428,7 @@ function Invoke-TunnelService {
     $n = Wait-TunnelConnected -TunnelId $tunnelId -SystemDir $systemDir
     if ($n -gt 0) {
         Write-RemoteStatusOk "cloudflared service: connected ($(Format-RemotePlural $n 'connection'))"
+        Clear-RemoteDnsCache
         return $true
     }
     Write-RemoteStatusFail 'cloudflared service: running but no tunnel connections (Event Viewer > Windows Logs > Application, source cloudflared)'

@@ -671,14 +671,15 @@ ra_plural() { if [ "$1" = 1 ]; then printf '1 %s' "$2"; else printf '%s %ss' "$1
 
 # ra_dns_flush: after a record changes, drop this machine's cached answers so
 # a stale "no such name" does not outlive the change. Best effort: systemd-
-# resolved only; RA_DNS_FLUSH=0 turns it off (the tests).
+# resolved only. An unprivileged flush can be refused, so tunnel service (root)
+# flushes too, once connected. RA_DNS_FLUSH=0 turns it off (the tests).
 ra_dns_flush() {
     [ "${RA_DNS_FLUSH:-1}" = 1 ] || return 0
     command -v resolvectl >/dev/null 2>&1 || return 0
     if resolvectl flush-caches >/dev/null 2>&1; then
         ra_ok 'local DNS cache flushed'
     else
-        ra_warn 'local DNS cache: not flushed (run: sudo resolvectl flush-caches)'
+        ra_warn 'local DNS cache: not flushed - tunnel service, run elevated, flushes it (or: sudo resolvectl flush-caches)'
     fi
 }
 
@@ -757,6 +758,7 @@ ra_tunnel_service() {
         n="$(RA_TUNNEL_WAIT_TRIES=1 ra_tunnel_wait_connected "$id" "$sysdir")"
         if [ "$n" -gt 0 ]; then
             ra_ok "cloudflared service: connected ($(ra_plural "$n" connection)), nothing to change"
+            ra_dns_flush
             return 0
         fi
     fi
@@ -765,6 +767,7 @@ ra_tunnel_service() {
     n="$(ra_tunnel_wait_connected "$id" "$sysdir")"
     if [ "$n" -gt 0 ]; then
         ra_ok "cloudflared service: connected ($(ra_plural "$n" connection))"
+        ra_dns_flush
         return 0
     fi
     ra_fail 'cloudflared service: running but no tunnel connections (journalctl -u cloudflared)'
