@@ -155,6 +155,35 @@ checked" and why; it is never shown as OK.
 - **public** fetches only entries declared public. An Access-protected name is
   not fetched: whether Access guards it is #420's check.
 
+After a public name answers, `status` adds hints. They are ○ lines, never a
+FAIL, and each says what it saw:
+
+- **cache HOST.** Up to five same-host static files the page links (images,
+  CSS, scripts, fonts) are fetched. When Cloudflare serves any of them from its
+  cache (`cf-cache-status: HIT`), the line names how many and the one held
+  longest (its `Age`). Cloudflare caches static files by address, so a file
+  replaced under the same name stays old at the edge until the cache lets it
+  go. Give the new file a new address, or add a query such as `?v=2` to the
+  links. Purging needs an API token with the Cache Purge permission, which
+  stays the operator's: the tunnel certificate's token cannot purge (401).
+- **public http://HOST.** The plain-http address is fetched once. A redirect
+  to https is OK; an answer without one names the zone setting Always Use
+  HTTPS (SSL/TLS > Edge Certificates).
+- **email-decode.** A page carrying Cloudflare's email-decode script is
+  rewritten by Email Address Obfuscation (Scrape Shield): every address in the
+  HTML is replaced and decoded in the browser by Cloudflare's script.
+- **zone setting.** Always Use HTTPS and Email Address Obfuscation are asked of
+  the Cloudflare API. The tunnel certificate's token cannot read zone settings
+  (403), so both say "not checked" and name the dashboard path. Only that
+  token is tried; if it can read a setting, the line shows the real value.
+  Reading them with the Cloudflare CLI `cf` waits for #531.
+
+What the tunnel certificate's token can do, as found on a real zone: create a
+DNS record (`cloudflared tunnel route dns`), read the zone (pending or active,
+its nameservers), list the zone's DNS records and read `tunnel info`
+connections. It cannot purge the cache (401), read or change zone settings
+(403), or list Access applications (403).
+
 `tunnel add` and `tunnel remove` flush this machine's DNS cache after a
 record changes: `ipconfig /flushdns` on Windows, `resolvectl flush-caches` on
 Linux with systemd-resolved. Windows lets only an elevated terminal flush, and
@@ -371,6 +400,12 @@ its kind cannot be checked. When the app is simply not running yet, pass
 `--origin-down` to declare it anyway, with a warning. `status` asks again on
 every run. It FAILs a public entry whose origin sends the header, and WARNs
 when that origin does not answer.
+
+Set the application's own base URL (its configured site address) to the public
+name. Sharing tags come from the application, not from the tunnel: with an old
+base URL, the canonical link and `og:image` keep naming the old address, so
+link previews show no picture and the canonical points at a dead name, while
+`og:url` follows the request and looks right.
 
 **Migration:** an entry written before this has neither field. Add the
 `access` table (its Access application's team name and audience tag), or

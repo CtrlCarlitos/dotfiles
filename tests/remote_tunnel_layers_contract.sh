@@ -17,6 +17,14 @@
 #              naming the local cache; a name in neither FAILs as not in DNS
 #   public     HTTP 200 OK; 530 / error 1033 FAILs as the tunnel unreachable;
 #              502 FAILs as the origin behind it
+#   cache      same-host static files the page links that Cloudflare serves as
+#              cf-cache-status HIT are a hint naming the oldest (by Age), the
+#              ?v=2 remedy and that purging needs a Cache Purge token; no HIT,
+#              no line; another host's files are not fetched
+#   settings   Always Use HTTPS and Email Address Obfuscation: "not checked"
+#              naming the dashboard path when the cert token cannot read them
+#              (403), the value when it can; http:// answering 200 is named,
+#              a redirect to https is OK; the email-decode script is named
 #   twins      status prints the layers with the connector count each twin
 #              read; add's DNS flush runs resolvectl / ipconfig
 #   secrets    no output carries the API token
@@ -62,14 +70,41 @@ class H(BaseHTTPRequestHandler):
             if path.startswith("/api/zones/zone-1/dns_records?"):
                 name = path.split("name=", 1)[1].split("&")[0]
                 return self.send(200, {"result": records.get(name, [])})
+            if path.startswith("/api/zones/zone-1/settings/"):
+                key = path.rsplit("/", 1)[1]
+                if mode.get("settings", "403") == "403": return self.send(403, {"success": False})
+                values = dict(pair.split(":") for pair in mode["settings"].split(","))
+                return self.send(200, {"result": {"id": key, "value": values.get(key, "off")}})
             return self.send(404, {})
         if path.startswith("/dns-query?"):
             name = path.split("name=", 1)[1].split("&")[0]
             known = name in public_dns
             return self.send(200, {"Status": 0 if known else 3, "Answer": [{"data": "192.0.2.7"}] if known else []})
+        if path.startswith("/http/"):
+            if mode.get("http", "200") == "301":
+                self.send_response(301); self.send_header("Location", "https://" + self.headers.get("Host") + "/")
+                self.send_header("Content-Length", "0"); self.end_headers(); return
+            return self.send(200, "plain", "text/html")
         if path.startswith("/pub/"):
+            open(mode_file + ".hits", "a").write(path + "\n")
+            if path.startswith("/pub/img/") or path.startswith("/pub/site.css"):
+                hit = mode.get("cache", "miss") == "hit"
+                data = b"asset"
+                self.send_response(200); self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("cf-cache-status", "HIT" if hit else "MISS")
+                if hit: self.send_header("Age", "7380" if "logo" in path else "60")
+                self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
             code = int(mode.get("public", "200"))
-            body = "<html>Error 1033 Argo Tunnel error</html>" if code == 530 else "ok"
+            if code == 530:
+                body = "<html>Error 1033 Argo Tunnel error</html>"
+            else:
+                body = ('<html><head><link rel="stylesheet" href="/site.css">'
+                        '<meta property="og:image" content="https://localhost/img/logo.png">'
+                        '<script src="https://cdn.example.net/lib.js"></script></head>'
+                        '<body><img src="img/photo.jpg?v=1"><a href="/about">about</a>'
+                        + ('<a class="__cf_email__">[email protected]</a>'
+                           '<script src="/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js"></script>'
+                           if mode.get("email") == "on" else "") + '</body></html>')
             return self.send(code, body, "text/html")
         return self.send(200, "origin", "text/html")
 s = HTTPServer(("127.0.0.1", 0), H)
@@ -143,6 +178,30 @@ EOF
 printf 'zone=active public=200\n' >"$scratch/mode"
 layers "$scratch/public.json" 4
 has 'OK	public localhost: answers HTTP 200' "public: answers"
+grep -qE $'^(OK|WARN|FAIL)\tcache ' <<<"$out" && fail "cache: no HIT must print no cache line ($out)" || pass
+has 'WARN	zone setting Always Use HTTPS: not checked (the tunnel certificate cannot read zone settings; dashboard: SSL/TLS > Edge Certificates > Always Use HTTPS)' "settings: unreadable is not checked, with the path"
+has 'WARN	zone setting Email Address Obfuscation: not checked (the tunnel certificate cannot read zone settings; dashboard: Scrape Shield > Email Address Obfuscation)' "settings: unreadable is not checked, with the path"
+grep -qE $'^(OK|WARN|FAIL)\tpublic http://' <<<"$out" && fail "http probe: unconfigured seam must not claim a probe ($out)" || pass
+grep -Fq 'cdn.example.net' "$scratch/mode.hits" 2>/dev/null && fail "cache: another host's files must not be fetched" || pass
+grep -Fq '/pub/about' "$scratch/mode.hits" 2>/dev/null && fail "cache: a page link is not a static file" || pass
+
+printf 'zone=active public=200 cache=hit http=200 email=on settings=always_use_https:off,email_obfuscation:on\n' >"$scratch/mode"
+RA_PUBLIC_HTTP_BASE="http://127.0.0.1:$port/http" layers "$scratch/public.json" 4
+[ "$rc" -eq 0 ] && pass || fail "cache and settings are hints, never a failure (got $rc: $out)"
+has 'WARN	cache localhost: 3 of 3 static files served from Cloudflare'"'"'s cache (oldest: /img/logo.png, cached for 2h 03m)' "cache: HIT names the oldest by Age"
+has 'give it a new address or a query such as ?v=2 (purging needs an API token with Cache Purge' "cache: the remedy and the purge limit"
+grep -Fq '/pub/cdn-cgi/' "$scratch/mode.hits" && fail "cache: Cloudflare's own /cdn-cgi/ files are not the site's" || pass
+has 'WARN	public http://localhost: answers HTTP 200 without a redirect to https (fix: SSL/TLS > Edge Certificates > Always Use HTTPS, on)' "http probe: 200 without redirect"
+has 'WARN	public localhost: the page carries Cloudflare'"'"'s email-decode script' "email: the decode script is named"
+has 'WARN	zone setting Always Use HTTPS: off (fix: SSL/TLS > Edge Certificates > Always Use HTTPS, on)' "settings: read off"
+has 'WARN	zone setting Email Address Obfuscation: on (fix: Scrape Shield > Email Address Obfuscation, off)' "settings: read on"
+
+printf 'zone=active public=200 http=301 settings=always_use_https:on,email_obfuscation:off\n' >"$scratch/mode"
+RA_PUBLIC_HTTP_BASE="http://127.0.0.1:$port/http" layers "$scratch/public.json" 4
+has 'OK	public http://localhost: redirects to https' "http probe: redirect OK"
+has 'OK	zone setting Always Use HTTPS: on' "settings: clean https"
+has 'OK	zone setting Email Address Obfuscation: off' "settings: clean email"
+grep -Fq 'email-decode' <<<"$out" && fail "email: no script, no line ($out)" || pass
 printf 'zone=active public=530\n' >"$scratch/mode"
 layers "$scratch/public.json" 4
 has 'FAIL	public localhost: Cloudflare cannot reach the tunnel (HTTP 530, error 1033) (fix: dot remote tunnel service, elevated)' "public: tunnel unreachable"
