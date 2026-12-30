@@ -88,7 +88,11 @@ never automates provider authentication:
   a guarded agent session stays an operator egress grant.
 - Create one Cloudflare Access application and allow policy per
   Access-protected hostname, with MFA enforced by your identity provider. Its
-  team name and audience tag go into the hostname's `access` table.
+  team name (the part before `.cloudflareaccess.com`) and audience tag (AUD)
+  go into the hostname's `access` table. For a website, cloudflared then
+  refuses every request without a valid token for that application, so the
+  name stays closed even before the application exists or when it is wrong
+  (section 10).
 - Run `dot remote tunnel service` elevated once the tunnel exists (section
   10). Elevation stays with you: unelevated, it prints the one elevated
   command and exits.
@@ -148,6 +152,7 @@ checked" and why; it is never shown as OK.
 | `origin NAME` | something answers on its loopback port | nothing answers: start the app |
 | `dns HOST` | (no line: it resolves here) | resolves publicly but not here: the local cache; in neither: the record is not there yet |
 | `public HOST` | the HTTP answer | 530 / error 1033: the tunnel is unreachable; 502 / 504: the origin behind it |
+| `access HOST` | the redirect to the team's sign-in | 200: open, create the Access application; the origin's `X-Requires-Access: 1` in the answer: reached without a sign-in, stop the app; another team's sign-in: `access.team`; anything else: closed, but nobody can sign in |
 
 - **Zone and records** are read through the Cloudflare API with the token in
   `~/.cloudflared/cert.pem`. That token covers one zone, so a hostname in
@@ -157,8 +162,12 @@ checked" and why; it is never shown as OK.
 - **dns** compares this machine's resolver with a public one (Cloudflare's
   DNS-over-HTTPS). A name the public resolver knows but this machine does not
   is a stale negative answer in a local cache, often the router's.
-- **public** fetches only entries declared public. An Access-protected name is
-  not fetched: whether Access guards it is #420's check.
+- **public** fetches only entries declared public.
+- **access** asks each Access-protected name once, with no token and no
+  redirect followed. Cloudflare's edge answers before the tunnel or the
+  origin, so the redirect to `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/...`
+  is what a guarded name gives. Whether a permitted identity gets in stays
+  your check: sign in once.
 
 After a public name answers, `status` adds hints. They are ○ lines, never a
 FAIL, and each says what it saw:
@@ -394,10 +403,41 @@ Each entry declares its kind:
 
 `status` FAILs an entry that has neither, or both, or an `access` table
 without `team` and `aud`, and `tunnel add` refuses a name without `--public`
-or the two Access flags. `fix` never adds a hostname. The `access` table is a
-declaration only: `status` reports it as "Access-protected by declaration";
-checking that the Access application really guards the hostname is
-[#420](https://github.com/CtrlCarlitos/dotfiles/issues/420)'s work.
+or the two Access flags. `fix` never adds a hostname.
+
+**The token check (#420).** For an Access-protected website (`http://` or
+`https://` service), `tunnel render` writes Cloudflare's "Protect with Access"
+rule into its ingress entry:
+
+```yaml
+  - hostname: <hostname>
+    service: http://127.0.0.1:8101
+    originRequest:
+      access:
+        required: true
+        teamName: <Access team name>
+        audTag:
+          - <Access application audience tag>
+```
+
+cloudflared then checks the `Cf-Access-Jwt-Assertion` token on every request
+(its signature against the team's keys, and the application's audience tag)
+before it proxies, and refuses a request without one. A missing Access
+application, a wrong audience tag or a request that skips Access never reaches
+the origin, so the order of the steps stops mattering: the name fails closed.
+`tunnel validate` (also run by `add`, `remove` and `service`) FAILs an
+Access-protected website whose rule is missing or names another team or
+audience tag, and `status` says the same line for the config on disk.
+Cloudflare documents the check for HTTP requests only, so an Access-protected
+`ssh://`, `rdp://` or `tcp://` entry gets no rule; `status` names it as
+guarded at the edge alone. The team name and audience tag land in config.yml
+as plain values, so `tunnel add` refuses anything but letters, digits and
+hyphens in them.
+
+The order that keeps a sign-in preview closed: create the Access application
+for exactly the hostname, then `tunnel add` with the two Access flags, then
+`tunnel service`, elevated. Then run `status`: the `access` line must show the
+redirect to your team's sign-in.
 
 A public entry must be a website, and its origin is asked once. `tunnel add
 --public` sends one GET to the `service` URL and follows no redirects. It

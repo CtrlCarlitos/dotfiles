@@ -411,7 +411,8 @@ function netsh {
 function cloudflared {
     $global:LASTEXITCODE = 0
     $call = $args -join ' '
-    if ($call -like 'tunnel ingress validate*') {
+    # --config before ingress: after it, real cloudflared prints help and exits 0.
+    if ($call -like 'tunnel --config * ingress validate') {
         if (-not $script:CloudflaredValidateOk) {
             $global:LASTEXITCODE = 1
             return $null
@@ -665,12 +666,28 @@ function Invoke-TwinChild([string[]]$Arguments) {
     # The preference is eased around the child: 5.1 turns its stderr (the
     # usage line) into error records, and EAP=Stop makes the first one
     # terminating.
+    # A child cannot see this harness's chezmoi function, and `tunnel
+    # validate` reads the data (the Access rule check, #420): a stub chezmoi
+    # first on PATH answers with the current fixture, so a child never reads
+    # the operator's real configuration.
+    $stubDir = Join-Path $Tmp 'child-bin'
+    $null = New-Item -ItemType Directory -Force -Path $stubDir
+    $fixture = [string]$script:ConfigFixture
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+        [IO.File]::WriteAllText((Join-Path $stubDir 'chezmoi.cmd'), "@type `"$fixture`"`r`n")
+    } else {
+        [IO.File]::WriteAllText((Join-Path $stubDir 'chezmoi'), "#!/bin/sh`ncat '$fixture'`n")
+        & chmod +x (Join-Path $stubDir 'chezmoi')
+    }
+    $savedPath = $env:PATH
+    $env:PATH = $stubDir + [IO.Path]::PathSeparator + $env:PATH
     $saved = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
         $out = & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File $Twin @Arguments 2>&1
     } finally {
         $ErrorActionPreference = $saved
+        $env:PATH = $savedPath
     }
     $text = ($out | ForEach-Object { "$_" }) -join "`n"
     return New-Object -TypeName PSObject -Property @{ Exit = $LASTEXITCODE; Output = $text }
@@ -1196,10 +1213,11 @@ try {
     $env:RA_TUNNEL_CONFIG = $tunnelCfg
     $out = ((Write-TunnelConfig *>&1) -join "`n")
     $rendered = Get-Content -Raw -LiteralPath $tunnelCfg
-    foreach ($fragment in @('tunnel: 6ff42ae2-765d-4adf-8684-a115a1b92d95', 'credentials-file: ', '  - hostname: ssh.example.com', '  - hostname: wsl.example.com', '  - hostname: opencode.example.com', '    service: ssh://127.0.0.1:22', '    service: ssh://127.0.0.1:2222', '    service: http://127.0.0.1:4096')) {
+    foreach ($fragment in @('tunnel: 6ff42ae2-765d-4adf-8684-a115a1b92d95', 'credentials-file: ', '  - hostname: ssh.example.com', '  - hostname: wsl.example.com', '  - hostname: opencode.example.com', '    service: ssh://127.0.0.1:22', '    service: ssh://127.0.0.1:2222', '    service: http://127.0.0.1:4096', '    originRequest:', '      access:', '        required: true', '        teamName: example-team', '        audTag:', '          - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef')) {
         Assert-OutputHas $rendered $fragment "tunnel render carries: $fragment"
     }
     Assert-OutputHas $out 'tunnel config written' 'tunnel render: the verdict names the written path'
+    if (@($rendered -split "`r?`n" | Where-Object { $_ -ceq '    originRequest:' }).Count -eq 1) { Ok 'tunnel render: only the Access-protected website carries an access rule (#420)' } else { Fail 'tunnel render: only the Access-protected website carries an access rule (#420)' $rendered }
     $renderedLines = @($rendered -split "`r?`n")
     if ($renderedLines[$renderedLines.Count - 2] -ceq '  - service: http_status:404') { Ok 'tunnel render: the terminal http_status:404 is last' } else { Fail 'tunnel render: the terminal http_status:404 is last' ($renderedLines -join ' | ') }
     $iOpen = [array]::IndexOf($renderedLines, '  - hostname: opencode.example.com')
@@ -1213,6 +1231,14 @@ try {
     $r = Invoke-TwinChild @('tunnel', 'validate')
     if ($r.Exit -eq 0) { Ok 'tunnel validate: exits 0 on the rendered config' } else { Fail 'tunnel validate: exits 0 on the rendered config' ("exit=$($r.Exit) out=$($r.Output)") }
     Assert-OutputHas $r.Output 'tunnel config valid' 'tunnel validate: prints its verdict'
+    Assert-OutputHas $r.Output 'opencode (opencode.example.com): cloudflared requires its Access token' 'tunnel validate: confirms the Access rule (#420)'
+    $noRule = Join-Path $Tmp 'tunnel-no-access-rule.yml'
+    [IO.File]::WriteAllText($noRule, (($rendered -split "`r?`n") | Where-Object { $_ -notlike '*required: true*' }) -join "`n")
+    $env:RA_TUNNEL_CONFIG = $noRule
+    $r = Invoke-TwinChild @('tunnel', 'validate')
+    if ($r.Exit -eq 1) { Ok 'tunnel validate: exits 1 when the Access rule is gone (#420)' } else { Fail 'tunnel validate: exits 1 when the Access rule is gone (#420)' ("exit=$($r.Exit) out=$($r.Output)") }
+    Assert-OutputHas $r.Output 'is Access-protected, but its rule does not make cloudflared require the Access token' 'tunnel validate: the missing Access rule is named'
+    $env:RA_TUNNEL_CONFIG = $tunnelCfg
     $loopbackCfg = Join-Path $Tmp 'tunnel-loopback.yml'
     [IO.File]::WriteAllText($loopbackCfg, "tunnel: 6ff42ae2-765d-4adf-8684-a115a1b92d95`n`ningress:`n  - hostname: bad.example.com`n    service: http://10.0.0.5:8080`n  - service: http_status:404`n")
     $env:RA_TUNNEL_CONFIG = $loopbackCfg

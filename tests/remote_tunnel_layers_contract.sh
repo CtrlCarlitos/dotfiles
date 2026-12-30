@@ -17,6 +17,11 @@
 #              naming the local cache; a name in neither FAILs as not in DNS
 #   public     HTTP 200 OK; 530 / error 1033 FAILs as the tunnel unreachable;
 #              502 FAILs as the origin behind it
+#   access     (#420) an Access-protected name asked with no token: the redirect
+#              to its team's sign-in OK; another team's sign-in FAILs; a 200
+#              FAILs as open; an answer carrying the origin's
+#              X-Requires-Access: 1 FAILs as reached without a sign-in; any
+#              other answer FAILs as closed but with nobody able to sign in
 #   cache      same-host static files the page links that Cloudflare serves as
 #              cf-cache-status HIT are a hint naming the oldest (by Age), the
 #              ?v=2 remedy and that purging needs a Cache Purge token; no HIT,
@@ -90,6 +95,21 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, "plain", "text/html")
         if path.startswith("/pub/"):
             open(mode_file + ".hits", "a").write(path + "\n")
+            access = mode.get("access")
+            if access in ("redirect", "other"):
+                team = "t" if access == "redirect" else "u"
+                self.send_response(302)
+                self.send_header("Location", f"https://{team}.cloudflareaccess.com/cdn-cgi/access/login/"
+                                 + self.headers.get("Host") + "?kid=k&redirect_url=%2F")
+                self.send_header("Content-Length", "0"); self.end_headers(); return
+            if access == "origin":
+                data = b"<html>Odoo sign-in</html>"
+                self.send_response(200); self.send_header("X-Requires-Access", "1")
+                self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data); return
+            if access == "open":
+                return self.send(200, "<html>open</html>", "text/html")
+            if access == "refused":
+                return self.send(403, "Forbidden", "text/plain")
             if path.startswith("/pub/img/") or path.startswith("/pub/site.css"):
                 hit = mode.get("cache", "miss") == "hit"
                 data = b"asset"
@@ -205,6 +225,33 @@ RA_PUBLIC_HTTP_BASE="http://127.0.0.1:$port/http" layers "$scratch/public.json" 
 has 'OK	public http://localhost: redirects to https' "http probe: redirect OK"
 has 'OK	zone setting Always Use HTTPS: on' "settings: clean https"
 has 'OK	zone setting Email Address Obfuscation: off' "settings: clean email"
+
+# --- an Access-protected name, from outside (#420) ---------------------------------------
+cat >"$scratch/access.json" <<EOF
+{"tunnel":{"id":"$tunnel_id","ingress":{"signin":{"hostname":"localhost","service":"http://127.0.0.1:$port",$access}}}}
+EOF
+printf 'zone=active access=redirect\n' >"$scratch/mode"
+layers "$scratch/access.json" 4
+[ "$rc" -eq 0 ] && pass || fail "access: the sign-in redirect is a pass (got $rc: $out)"
+has 'OK	access localhost: asks for the Access sign-in (t.cloudflareaccess.com)' "access: the team's sign-in"
+grep -qE $'^(OK|WARN|FAIL)\t(public|cache|zone setting) ' <<<"$out" && fail "access: an Access name gets none of the public-site lines ($out)" || pass
+printf 'zone=active access=other\n' >"$scratch/mode"
+layers "$scratch/access.json" 4
+[ "$rc" -eq 1 ] && pass || fail "access: another team's sign-in fails (got $rc)"
+has 'FAIL	access localhost: asks for another team'"'"'s sign-in (u.cloudflareaccess.com)' "access: names the other team"
+printf 'zone=active access=open\n' >"$scratch/mode"
+layers "$scratch/access.json" 4
+[ "$rc" -eq 1 ] && pass || fail "access: an open answer fails (got $rc)"
+has 'FAIL	access localhost: answers HTTP 200 without asking for the Access sign-in (fix: create the Access application for exactly localhost in team t' "access: open, with the fix"
+printf 'zone=active access=origin\n' >"$scratch/mode"
+layers "$scratch/access.json" 4
+[ "$rc" -eq 1 ] && pass || fail "access: the origin reached without a sign-in fails (got $rc)"
+has 'FAIL	access localhost: the origin answered a request without an Access sign-in (HTTP 200) (fix: stop the app behind signin' "access: the origin's header is the proof"
+printf 'zone=active access=refused\n' >"$scratch/mode"
+layers "$scratch/access.json" 4
+[ "$rc" -eq 1 ] && pass || fail "access: a refusal without a sign-in fails (got $rc)"
+has 'FAIL	access localhost: answers HTTP 403 instead of the Access sign-in; closed, but nobody can sign in' "access: closed but unusable"
+printf 'zone=active public=200\n' >"$scratch/mode"
 
 # --- the zone settings through cf (#531), when the cert token gets 403 ---------------------
 cat >"$scratch/cf.py" <<'EOF'

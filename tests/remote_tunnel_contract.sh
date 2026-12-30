@@ -2,7 +2,11 @@
 # remote_tunnel contract (#541): scripts/remote_tunnel.py, the ingress adapter
 # both `dot remote` twins call. Executed, not grepped:
 #   check    an entry is declared public or Access-protected, never neither or
-#            both; an access table needs team and aud
+#            both; an access table needs team and aud, each a value that
+#            renders as a bare YAML scalar
+#   access-check  (#420) each Access-protected entry's rule in a config.yml
+#            makes cloudflared require its token (required, teamName,
+#            audTag); a missing rule or another team's FAILs naming the entry
 #   add      writes one entry into a scratch chezmoi.toml; a second identical
 #            add changes nothing (exit 3, file byte-identical); a different one
 #            is refused; --public or the Access flags are required; the origin
@@ -96,7 +100,42 @@ EOF
 # --- check -----------------------------------------------------------------------
 run "$cfg" check
 expect_rc 0 "check: an Access-declared entry passes"
-expect_out 'WARN	agent (agent.example.com): Access-protected by declaration' "check: Access is named as declared, not verified"
+expect_out 'OK	agent (agent.example.com): Access-protected (team example-team)' "check: Access names its team"
+printf '%s' '{"tunnel":{"ingress":{"a":{"hostname":"a.example.com","access":{"team":"t: x","aud":"a"}}}}}' >"$scratch/malformed.json"
+rc=0; out="$("$python" "$helper" check <"$scratch/malformed.json" 2>&1)" || rc=$?
+expect_rc 1 "check: a team that would change config.yml's shape is a FAIL"
+expect_out 'access team is not a valid value' "check: names the malformed field"
+
+# --- access-check (#420) -----------------------------------------------------------
+access_json='{"tunnel":{"ingress":{"agent":{"hostname":"agent.example.com","service":"http://127.0.0.1:4096","access":{"team":"example-team","aud":"aud-0000"}},"site":{"hostname":"site.example.com","service":"http://127.0.0.1:8100","public":true}}}}'
+rule() { # rule TEAM AUD -> a config.yml in render's shape; TEAM empty drops the access block
+    printf 'tunnel: %s\ncredentials-file: x.json\n\ningress:\n' "$tunnel_id"
+    printf '  - hostname: agent.example.com\n    service: http://127.0.0.1:4096\n'
+    [ -z "$1" ] || printf '    originRequest:\n      access:\n        required: true\n        teamName: %s\n        audTag:\n          - %s\n' "$1" "$2"
+    printf '  - hostname: site.example.com\n    service: http://127.0.0.1:8100\n  - service: http_status:404\n'
+}
+access_check() { rc=0; out="$(printf '%s' "$access_json" | "$python" "$helper" access-check --config-file "$scratch/rule.yml" 2>&1)" || rc=$?; }
+rule example-team aud-0000 >"$scratch/rule.yml"; access_check
+expect_rc 0 "access-check: the rendered rule passes"
+expect_out 'OK	tunnel validate: access - agent (agent.example.com): cloudflared requires its Access token' "access-check: names the enforced entry"
+grep -Fq 'site.example.com' <<<"$out" && fail "access-check: a public entry is not its business ($out)" || pass
+rule '' '' >"$scratch/rule.yml"; access_check
+expect_rc 1 "access-check: an Access entry without the rule is a FAIL"
+expect_out 'FAIL	tunnel validate: access - agent (agent.example.com) is Access-protected, but its rule does not make cloudflared require the Access token' "access-check: names the open entry"
+rule other-team aud-0000 >"$scratch/rule.yml"; access_check
+expect_rc 1 "access-check: another team's rule is a FAIL"
+rule example-team aud-9999 >"$scratch/rule.yml"; access_check
+expect_rc 1 "access-check: another application's audience tag is a FAIL"
+expect_out "the rule's team or audience tag differs from its access table" "access-check: names the mismatch"
+rule example-team aud-0000 | sed 's/required: true/required: false/' >"$scratch/rule.yml"; access_check
+expect_rc 1 "access-check: required: false is a FAIL"
+rc=0; out="$(printf '%s' "$access_json" | "$python" "$helper" access-check --config-file "$scratch/absent.yml" 2>&1)" || rc=$?
+expect_rc 1 "access-check: an unreadable config is a FAIL"
+rc=0; out="$(printf '%s' '{"tunnel":{"ingress":{"s":{"hostname":"s.example.com","public":true}}}}' | "$python" "$helper" access-check --config-file "$scratch/absent.yml" 2>&1)" || rc=$?
+expect_rc 0 "access-check: nothing Access-protected, nothing to read"
+rc=0; out="$(printf '%s' '{"tunnel":{"ingress":{"ssh":{"hostname":"ssh.example.com","service":"ssh://127.0.0.1:22","access":{"team":"t","aud":"a"}}}}}' | "$python" "$helper" access-check --config-file "$scratch/absent.yml" 2>&1)" || rc=$?
+expect_rc 0 "access-check: an Access-protected ssh entry needs no rule"
+expect_out "WARN	tunnel validate: access - ssh (ssh.example.com): not a website, so cloudflared does not check its Access token" "access-check: names the edge-only guard"
 printf '%s' '{"tunnel":{"ingress":{"a":{"hostname":"a.example.com","service":"http://127.0.0.1:1"}}}}' >"$scratch/neither.json"
 rc=0; out="$("$python" "$helper" check <"$scratch/neither.json" 2>&1)" || rc=$?
 expect_rc 1 "check: neither public nor Access is a FAIL"
@@ -168,6 +207,13 @@ run "$cfg" add preview --hostname preview.example.com --service http://127.0.0.1
 expect_rc 1 "add: the same name with other settings is refused"
 expect_out 'dot remote tunnel remove preview' "add: the refusal names the remove command"
 
+before="$(cat "$cfg")"
+run "$cfg" add staff --hostname staff.example.com --service https://127.0.0.1:8443 --access-team 'T1.example' --access-aud a1 --config "$cfg"
+expect_rc 1 "add: a team that is not a team name is refused"
+expect_out 'before .cloudflareaccess.com' "add: the refusal says what a team name is"
+run "$cfg" add staff --hostname staff.example.com --service https://127.0.0.1:8443 --access-team t1 --access-aud 'a1 #x' --config "$cfg"
+expect_rc 1 "add: an audience tag that is not one is refused"
+[ "$(cat "$cfg")" = "$before" ] && pass || fail "add: a refused Access add must not touch chezmoi.toml"
 run "$cfg" add staff --hostname staff.example.com --service https://127.0.0.1:8443 --access-team t1 --access-aud a1 --config "$cfg"
 expect_rc 0 "add: an Access-protected entry is written"
 run "$cfg" check
