@@ -420,11 +420,22 @@ ra_status_cf() {
     ver="$(ra_cf_run 15 --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
     if [ "${RA_TUNNEL_LAYERS:-1}" = 0 ]; then
         ra_ok "cf: ${ver:-installed} (sign-in not checked)"
-    elif ra_cf_run 20 auth whoami >/dev/null; then
+    elif ra_cf_signed_in; then
         ra_ok "cf: ${ver:-installed}, signed in"
     else
         ra_warn "cf: ${ver:-installed}, not signed in (operator step: cf auth login)"
     fi
+}
+
+# ra_cf_signed_in: cf auth whoami exits 0 signed in or not (cf 1.4.0), so its JSON decides:
+# authenticated and a valid token, both true. Only those two fields are looked at; the rest
+# (the account) is never printed.
+ra_cf_signed_in() {
+    local who
+    who="$(ra_cf_run 20 auth whoami --json | tr -d ' \t\r\n')" || return 1
+    case "$who" in *'"authenticated":true'*) ;; *) return 1 ;; esac
+    case "$who" in *'"tokenValid":true'*) return 0 ;; esac
+    return 1
 }
 
 ra_cf_run() { # SECONDS ARGS... - cf with no stdin and stderr dropped, under timeout when there is one

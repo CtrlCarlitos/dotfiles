@@ -432,23 +432,70 @@ ZONE_SETTINGS = (
 )
 
 
+def cf_bin():
+    """The Cloudflare CLI to ask (#531), or None. RA_CF_BIN overrides (empty: none -
+    the tests); on WSL a cf under /mnt is the Windows copy, not this side's."""
+    import shutil
+    if "RA_CF_BIN" in os.environ:
+        return os.environ["RA_CF_BIN"] or None
+    found = shutil.which("cf")
+    if not found or found.startswith("/mnt/"):
+        return None
+    return found
+
+
+def cf_setting(binary, zone_name, key):
+    """(value, '') from `cf zones settings get KEY --zone ZONE`; (None, reason) when it cannot say.
+    Only the value is read: cf prints nothing about the account here, and nothing else is kept."""
+    import subprocess
+    try:
+        done = subprocess.run([binary, "zones", "settings", "get", key, "--zone", zone_name, "-q"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, f"cf did not run: {type(error).__name__}"
+    if done.returncode == 0:
+        try:
+            value = json.loads(done.stdout).get("value")
+        except (ValueError, AttributeError):
+            value = None
+        if value in ("on", "off"):
+            return value, ""
+        return None, "cf answered without an on/off value"
+    try:
+        message = json.loads(done.stderr.strip().splitlines()[-1])["error"]["message"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        message = f"exit {done.returncode}"
+    if re.search(r"auth|login|token|credential", message, re.I):
+        message += "; operator step: cf auth login"
+    return None, f"cf could not: {message[:160]}"
+
+
 def layer_zone_settings(zone_name, zone_id, token):
     """The two zone settings that decide whether a published name is clean. Read
-    with the cert token when it may; otherwise "not checked", naming the dashboard."""
+    with the cert token when it may, else with a signed-in cf (#531); otherwise
+    "not checked", naming the dashboard path and the cf command."""
+    binary = cf_bin() if zone_name else None
     for key, label, clean, where in ZONE_SETTINGS:
-        value = None
+        value, source, reason = None, "", ""
         if zone_id:
             status, body = api("GET", f"/zones/{zone_id}/settings/{key}", token)
             result = body.get("result") if isinstance(body, dict) and status == 200 else None
             if isinstance(result, dict) and result.get("value") in ("on", "off"):
                 value = result["value"]
+        if value is None and binary:
+            value, reason = cf_setting(binary, zone_name, key)
+            source = " (read with cf)"
+        fix = (f"{where}, {clean}; or: cf zones settings edit {key} --zone {zone_name} "
+               f"--body '{{\"value\":\"{clean}\"}}'") if zone_name else f"{where}, {clean}"
         if value is None:
-            say("WARN", f"zone setting {label}: not checked (the tunnel certificate cannot read zone settings; "
-                        f"dashboard: {where})")
+            why = "the tunnel certificate cannot read zone settings"
+            why += f"; {reason}" if reason else ("; cf is not installed" if zone_name and not binary else "")
+            say("WARN", f"zone setting {label}: not checked ({why}; dashboard: {where})")
         elif value == clean:
-            say("OK", f"zone setting {label}: {value}")
+            say("OK", f"zone setting {label}: {value}{source}")
         else:
-            say("WARN", f"zone setting {label}: {value} (fix: {where}, {clean})")
+            say("WARN", f"zone setting {label}: {value}{source} (fix: {fix})")
 
 
 def layer_cache(host):

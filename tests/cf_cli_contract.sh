@@ -86,7 +86,13 @@ cat >"$fx_sh/cfbin/cf" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
     --version) printf 'cf 1.4.0\n' ;;
-    "auth whoami") [ "${SIGNED_IN:-0}" = 1 ] && { printf 'someone@example.com\n'; exit 0; }; printf 'not signed in\n' >&2; exit 1 ;;
+    "auth whoami --json")
+        # cf 1.4.0 exits 0 whether or not anyone is signed in; the JSON says which.
+        case "${SIGNED_IN:-0}" in
+            1) printf '{"authenticated": true, "email": "someone@example.com", "tokenValid": true}\n' ;;
+            revoked) printf '{"authenticated": true, "email": "someone@example.com", "tokenValid": null}\n' ;;
+            *) printf '{"authenticated": false, "tokenValid": null}\n' ;;
+        esac ;;
 esac
 EOF
 chmod +x "$fx_sh/cfbin/cf"
@@ -97,7 +103,9 @@ out="$(cf_status SIGNED_IN=1)"
 [ "$out" = "✓ cf: 1.4.0, signed in" ] && pass || fail "sh status: signed in (got: $out)"
 grep -Fq 'example.com' <<<"$out" && fail "sh status: the account must never be printed" || pass
 out="$(cf_status SIGNED_IN=0)"
-[ "$out" = "○ cf: 1.4.0, not signed in (operator step: cf auth login)" ] && pass || fail "sh status: not signed in (got: $out)"
+[ "$out" = "○ cf: 1.4.0, not signed in (operator step: cf auth login)" ] && pass || fail "sh status: not signed in, though whoami exits 0 (got: $out)"
+out="$(cf_status SIGNED_IN=revoked)"
+[ "$out" = "○ cf: 1.4.0, not signed in (operator step: cf auth login)" ] && pass || fail "sh status: a token that is not valid is not signed in (got: $out)"
 out="$(cf_status RA_TUNNEL_LAYERS=0)"
 [ "$out" = "✓ cf: 1.4.0 (sign-in not checked)" ] && pass || fail "sh status: offline leaves the sign-in unchecked (got: $out)"
 out="$(env PATH="/usr/bin:/bin" RA_NO_MAIN=1 bash -c 'command -v cf >/dev/null && exit 3; . "$1"; ra_status_cf' _ "$repo_root/scripts/remote-access.sh" 2>&1)" || true
@@ -147,7 +155,13 @@ $script:StubSignedIn = $SignedIn
 function cf {
     if ($args[0] -eq '--version') { 'cf 1.4.0'; $global:LASTEXITCODE = 0; return }
     if ($args[0] -eq 'auth') {
-        if ($script:StubSignedIn -eq '1') { 'someone@example.com'; $global:LASTEXITCODE = 0 } else { $global:LASTEXITCODE = 1 }
+        # cf 1.4.0 exits 0 whether or not anyone is signed in; the JSON says which.
+        switch ($script:StubSignedIn) {
+            '1' { '{"authenticated": true, "email": "someone@example.com", "tokenValid": true}' }
+            'revoked' { '{"authenticated": true, "email": "someone@example.com", "tokenValid": null}' }
+            default { '{"authenticated": false, "tokenValid": null}' }
+        }
+        $global:LASTEXITCODE = 0
     }
 }
 Get-RemoteStatusCf
@@ -157,7 +171,9 @@ EOF
     grep -Fq 'cf: 1.4.0, signed in' <<<"$out" && pass || fail "ps status: signed in (got: $out)"
     grep -Fq 'example.com' <<<"$out" && fail "ps status: the account must never be printed" || pass
     out="$(ps_status 0 0)"
-    grep -Fq 'cf: 1.4.0, not signed in (operator step: cf auth login)' <<<"$out" && pass || fail "ps status: not signed in (got: $out)"
+    grep -Fq 'cf: 1.4.0, not signed in (operator step: cf auth login)' <<<"$out" && pass || fail "ps status: not signed in, though whoami exits 0 (got: $out)"
+    out="$(ps_status revoked 0)"
+    grep -Fq 'cf: 1.4.0, not signed in (operator step: cf auth login)' <<<"$out" && pass || fail "ps status: a token that is not valid is not signed in (got: $out)"
     out="$(ps_status 1 1)"
     grep -Fq 'cf: 1.4.0 (sign-in not checked)' <<<"$out" && pass || fail "ps status: offline leaves the sign-in unchecked (got: $out)"
 fi

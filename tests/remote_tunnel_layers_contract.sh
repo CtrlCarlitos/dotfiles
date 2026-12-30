@@ -23,8 +23,11 @@
 #              no line; another host's files are not fetched
 #   settings   Always Use HTTPS and Email Address Obfuscation: "not checked"
 #              naming the dashboard path when the cert token cannot read them
-#              (403), the value when it can; http:// answering 200 is named,
-#              a redirect to https is OK; the email-decode script is named
+#              (403) and no cf is installed, the value when the token can; a
+#              stub cf (#531) is asked next: its value is read "with cf" and
+#              the fix names the cf edit command, its failure is "not checked"
+#              with cf's own message; http:// answering 200 is named, a
+#              redirect to https is OK; the email-decode script is named
 #   twins      status prints the layers with the connector count each twin
 #              read; add's DNS flush runs resolvectl / ipconfig
 #   secrets    no output carries the API token
@@ -120,8 +123,9 @@ port="$(tr -d '\r\n' <"$scratch/port")"
 closed="$("$python" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 blob="$("$python" -c 'import base64,json,sys; print(base64.b64encode(json.dumps({"zoneID":"zone-1","accountID":"acct","apiToken":sys.argv[1]}).encode()).decode())' "$token")"
 printf -- '-----BEGIN ARGO TUNNEL TOKEN-----\n%s\n-----END ARGO TUNNEL TOKEN-----\n' "$blob" >"$scratch/cert.pem"
+# RA_CF_BIN='' keeps the machine's own cf (#531) out: it would ask the real Cloudflare.
 export RA_CF_API_BASE="http://127.0.0.1:$port/api" RA_DOH_URL="http://127.0.0.1:$port/dns-query" \
-    RA_PUBLIC_BASE="http://127.0.0.1:$port/pub" RA_CF_CERT="$scratch/cert.pem"
+    RA_PUBLIC_BASE="http://127.0.0.1:$port/pub" RA_CF_CERT="$scratch/cert.pem" RA_CF_BIN=''
 
 access='"access":{"team":"t","aud":"a"}'
 cat >"$scratch/records.json" <<EOF
@@ -179,8 +183,8 @@ printf 'zone=active public=200\n' >"$scratch/mode"
 layers "$scratch/public.json" 4
 has 'OK	public localhost: answers HTTP 200' "public: answers"
 grep -qE $'^(OK|WARN|FAIL)\tcache ' <<<"$out" && fail "cache: no HIT must print no cache line ($out)" || pass
-has 'WARN	zone setting Always Use HTTPS: not checked (the tunnel certificate cannot read zone settings; dashboard: SSL/TLS > Edge Certificates > Always Use HTTPS)' "settings: unreadable is not checked, with the path"
-has 'WARN	zone setting Email Address Obfuscation: not checked (the tunnel certificate cannot read zone settings; dashboard: Scrape Shield > Email Address Obfuscation)' "settings: unreadable is not checked, with the path"
+has 'WARN	zone setting Always Use HTTPS: not checked (the tunnel certificate cannot read zone settings; cf is not installed; dashboard: SSL/TLS > Edge Certificates > Always Use HTTPS)' "settings: unreadable is not checked, with the path"
+has 'WARN	zone setting Email Address Obfuscation: not checked (the tunnel certificate cannot read zone settings; cf is not installed; dashboard: Scrape Shield > Email Address Obfuscation)' "settings: unreadable is not checked, with the path"
 grep -qE $'^(OK|WARN|FAIL)\tpublic http://' <<<"$out" && fail "http probe: unconfigured seam must not claim a probe ($out)" || pass
 grep -Fq 'cdn.example.net' "$scratch/mode.hits" 2>/dev/null && fail "cache: another host's files must not be fetched" || pass
 grep -Fq '/pub/about' "$scratch/mode.hits" 2>/dev/null && fail "cache: a page link is not a static file" || pass
@@ -193,14 +197,41 @@ has 'give it a new address or a query such as ?v=2 (purging needs an API token w
 grep -Fq '/pub/cdn-cgi/' "$scratch/mode.hits" && fail "cache: Cloudflare's own /cdn-cgi/ files are not the site's" || pass
 has 'WARN	public http://localhost: answers HTTP 200 without a redirect to https (fix: SSL/TLS > Edge Certificates > Always Use HTTPS, on)' "http probe: 200 without redirect"
 has 'WARN	public localhost: the page carries Cloudflare'"'"'s email-decode script' "email: the decode script is named"
-has 'WARN	zone setting Always Use HTTPS: off (fix: SSL/TLS > Edge Certificates > Always Use HTTPS, on)' "settings: read off"
-has 'WARN	zone setting Email Address Obfuscation: on (fix: Scrape Shield > Email Address Obfuscation, off)' "settings: read on"
+has 'WARN	zone setting Always Use HTTPS: off (fix: SSL/TLS > Edge Certificates > Always Use HTTPS, on; or: cf zones settings edit always_use_https --zone example.com --body '"'"'{"value":"on"}'"'"')' "settings: read off, with the cf fix"
+has 'WARN	zone setting Email Address Obfuscation: on (fix: Scrape Shield > Email Address Obfuscation, off; or: cf zones settings edit email_obfuscation' "settings: read on"
 
 printf 'zone=active public=200 http=301 settings=always_use_https:on,email_obfuscation:off\n' >"$scratch/mode"
 RA_PUBLIC_HTTP_BASE="http://127.0.0.1:$port/http" layers "$scratch/public.json" 4
 has 'OK	public http://localhost: redirects to https' "http probe: redirect OK"
 has 'OK	zone setting Always Use HTTPS: on' "settings: clean https"
 has 'OK	zone setting Email Address Obfuscation: off' "settings: clean email"
+
+# --- the zone settings through cf (#531), when the cert token gets 403 ---------------------
+cat >"$scratch/cf.py" <<'EOF'
+import json, os, sys
+args = sys.argv[1:]
+open(os.environ["CF_LOG"], "a").write(" ".join(args) + "\n")
+if os.environ.get("CF_MODE") == "fail":
+    sys.stderr.write(json.dumps({"error": {"kind": "auth", "message": "Not logged in. Run cf auth login"}}) + "\n")
+    sys.exit(1)
+key = args[3]
+print(json.dumps({"id": key, "value": {"always_use_https": "off", "email_obfuscation": "on"}[key], "editable": True}))
+EOF
+printf '#!/usr/bin/env bash\nexec "%s" "%s" "$@"\n' "$python" "$scratch/cf.py" >"$scratch/cf"
+chmod +x "$scratch/cf"
+cf_stub="$scratch/cf"
+if [ -n "${OS:-}" ] && [ "$OS" = Windows_NT ]; then
+    printf '@"%s" "%s" %%*\r\n' "$(cygpath -w "$python")" "$(cygpath -w "$scratch/cf.py")" >"$scratch/cf.cmd"
+    cf_stub="$scratch/cf.cmd"
+fi
+printf 'zone=active public=200 settings=403\n' >"$scratch/mode"
+CF_LOG="$scratch/cf.log" RA_CF_BIN="$cf_stub" layers "$scratch/public.json" 4
+has 'WARN	zone setting Always Use HTTPS: off (read with cf) (fix: SSL/TLS > Edge Certificates > Always Use HTTPS, on; or: cf zones settings edit always_use_https --zone example.com' "cf: a 403 for the token is read with cf"
+has 'WARN	zone setting Email Address Obfuscation: on (read with cf)' "cf: the second setting too"
+grep -Fxq 'zones settings get always_use_https --zone example.com -q' "$scratch/cf.log" && pass || fail "cf: asked by zone name, quiet ($(cat "$scratch/cf.log" 2>/dev/null))"
+CF_LOG="$scratch/cf.log" CF_MODE=fail RA_CF_BIN="$cf_stub" layers "$scratch/public.json" 4
+has 'WARN	zone setting Always Use HTTPS: not checked (the tunnel certificate cannot read zone settings; cf could not: Not logged in. Run cf auth login; operator step: cf auth login; dashboard:' "cf: a failure is not checked, with cf's reason"
+[ "$rc" -eq 0 ] && pass || fail "cf: a failed read is a hint, never a failure (got $rc)"
 grep -Fq 'email-decode' <<<"$out" && fail "email: no script, no line ($out)" || pass
 printf 'zone=active public=530\n' >"$scratch/mode"
 layers "$scratch/public.json" 4
