@@ -160,8 +160,16 @@ def check(remote):
 #
 # Each layer names its own failure and fix, and a check that cannot run says
 # "not checked" with the reason - never OK. Seams for the tests: RA_CF_API_BASE
-# (the API), RA_PUBLIC_BASE (where a public name is fetched, with its Host
-# header), RA_DOH_URL (the public resolver, DNS-over-HTTPS JSON).
+# (the API), RA_PUBLIC_BASE (where a public name is fetched over https, with its
+# Host header), RA_PUBLIC_HTTP_BASE (the same over plain http; with
+# RA_PUBLIC_BASE set and this unset, the http probe is skipped), RA_DOH_URL
+# (the public resolver, DNS-over-HTTPS JSON).
+
+STATIC_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
+              ".css", ".js", ".woff", ".woff2", ".ttf", ".pdf", ".mp4", ".webm")
+ASSET_RE = re.compile(r"""(?:src|href|content)\s*=\s*["']([^"'<>\s]+)["']""", re.I)
+ASSET_LIMIT = 5
+PAGE_LIMIT = 512 * 1024
 
 def doh_base():
     return os.environ.get("RA_DOH_URL") or "https://cloudflare-dns.com/dns-query"
@@ -191,24 +199,67 @@ def resolves_publicly(host):
     return body.get("Status") == 0 and bool(body.get("Answer"))
 
 
-def public_answer(host):
-    """(HTTP status, Cloudflare error code or '') for GET / on the public name; (None, reason) if none."""
+def public_fetch(host, path="/", scheme="https"):
+    """(status, headers, body text) for GET on the public name, no redirects followed;
+    (None, reason, '') when nothing answers; None when the http probe is not configured."""
     base = os.environ.get("RA_PUBLIC_BASE")
-    url = (base.rstrip("/") if base else f"https://{host}") + "/"
-    headers = {"User-Agent": "dot-remote-status", "Host": host} if base else {"User-Agent": "dot-remote-status"}
+    if scheme == "http":
+        http_base = os.environ.get("RA_PUBLIC_HTTP_BASE")
+        if base and not http_base:
+            return None
+        base = http_base
+    url = (base.rstrip("/") if base else f"{scheme}://{host}") + path
+    headers = {"User-Agent": "dot-remote-status"}
+    if base:
+        headers["Host"] = host
     opener = urllib.request.build_opener(_NoRedirect)
     try:
         with opener.open(urllib.request.Request(url, headers=headers), timeout=10) as response:
-            return response.status, ""
+            return response.status, response.headers, response.read(PAGE_LIMIT).decode("utf-8", "replace")
     except urllib.error.HTTPError as error:
         try:
             text = error.read(4096).decode("utf-8", "replace")
         except OSError:
             text = ""
-        code = re.search(r"Error (1\d{3})", text)
-        return error.code, code.group(1) if code else ""
+        return error.code, error.headers, text
     except (urllib.error.URLError, OSError, ValueError) as error:
-        return None, str(getattr(error, "reason", error))
+        return None, str(getattr(error, "reason", error)), ""
+
+
+def public_answer(host):
+    """(HTTP status, Cloudflare error code or '', body) for GET / on the public name; (None, reason, '') if none."""
+    status, headers, body = public_fetch(host)
+    if status is None:
+        return None, headers, ""
+    if status >= 400:
+        code = re.search(r"Error (1\d{3})", body)
+        return status, code.group(1) if code else "", body
+    return status, "", body
+
+
+def asset_paths(html, host):
+    """Same-host static files the page links, as paths, first ASSET_LIMIT, in page order."""
+    found = []
+    for ref in ASSET_RE.findall(html):
+        parts = urllib.parse.urlsplit(urllib.parse.urljoin(f"https://{host}/", ref))
+        if parts.scheme not in ("http", "https") or parts.hostname != host:
+            continue
+        if not parts.path.lower().endswith(STATIC_EXT) or parts.path.startswith("/cdn-cgi/"):
+            continue  # /cdn-cgi/ is Cloudflare's own, not the site's
+        path = parts.path + ("?" + parts.query if parts.query else "")
+        if path not in found:
+            found.append(path)
+        if len(found) == ASSET_LIMIT:
+            break
+    return found
+
+
+def age_text(seconds):
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"
+    return f"{seconds // 86400}d {seconds % 86400 // 3600}h"
 
 
 def tcp_open(port):
@@ -308,7 +359,7 @@ def layer_origins(ingress):
 
 
 def layer_public(name, host):
-    status, detail = public_answer(host)
+    status, detail, body = public_answer(host)
     if status is None:
         say("FAIL", f"public {host}: no answer ({detail})")
         return True
@@ -324,7 +375,80 @@ def layer_public(name, host):
         say("FAIL", f"public {host}: answers HTTP {status}")
         return True
     say("OK", f"public {host}: answers HTTP {status}")
+    if 200 <= status < 300:
+        layer_assets(host, body)
+        layer_observed(host, body)
     return False
+
+
+def layer_assets(host, html):
+    """A hint, never a verdict: static files Cloudflare's edge serves from its cache.
+    A file replaced under the same name stays old there until the cache lets it go."""
+    hits = []
+    paths = asset_paths(html, host)
+    for path in paths:
+        status, headers, _ = public_fetch(host, path)
+        if status is None or not 200 <= status < 300:
+            continue
+        if (headers.get("cf-cache-status") or "").upper() != "HIT":
+            continue
+        try:
+            age = int(headers.get("Age") or "")
+        except ValueError:
+            age = -1
+        hits.append((age, path))
+    if not hits:
+        return
+    age, path = max(hits)
+    held = f"cached for {age_text(age)}" if age >= 0 else "no Age given"
+    say("WARN", f"cache {host}: {len(hits)} of {plural(len(paths), 'static file')} served from Cloudflare's cache "
+                f"(oldest: {path}, {held}) - a file replaced under the same name stays old there; give it a new "
+                f"address or a query such as ?v=2 (purging needs an API token with Cache Purge; the tunnel "
+                f"certificate cannot purge)")
+
+
+def layer_observed(host, html):
+    """What the public name shows of the two zone settings, read from its answers."""
+    probe = public_fetch(host, "/", "http")
+    if probe is not None:
+        status, headers, _ = probe
+        location = (headers.get("Location") or "") if status is not None else ""
+        if status is None:
+            say("WARN", f"public http://{host}: not checked (no answer: {headers})")
+        elif 300 <= status < 400 and location.startswith("https://"):
+            say("OK", f"public http://{host}: redirects to https")
+        else:
+            say("WARN", f"public http://{host}: answers HTTP {status} without a redirect to https "
+                        f"(fix: SSL/TLS > Edge Certificates > Always Use HTTPS, on)")
+    if "email-decode" in html or "__cf_email__" in html:
+        say("WARN", f"public {host}: the page carries Cloudflare's email-decode script - Email Address "
+                    f"Obfuscation rewrites the addresses in its HTML (fix: Scrape Shield > Email Address "
+                    f"Obfuscation, off)")
+
+
+ZONE_SETTINGS = (
+    ("always_use_https", "Always Use HTTPS", "on", "SSL/TLS > Edge Certificates > Always Use HTTPS"),
+    ("email_obfuscation", "Email Address Obfuscation", "off", "Scrape Shield > Email Address Obfuscation"),
+)
+
+
+def layer_zone_settings(zone_name, zone_id, token):
+    """The two zone settings that decide whether a published name is clean. Read
+    with the cert token when it may; otherwise "not checked", naming the dashboard."""
+    for key, label, clean, where in ZONE_SETTINGS:
+        value = None
+        if zone_id:
+            status, body = api("GET", f"/zones/{zone_id}/settings/{key}", token)
+            result = body.get("result") if isinstance(body, dict) and status == 200 else None
+            if isinstance(result, dict) and result.get("value") in ("on", "off"):
+                value = result["value"]
+        if value is None:
+            say("WARN", f"zone setting {label}: not checked (the tunnel certificate cannot read zone settings; "
+                        f"dashboard: {where})")
+        elif value == clean:
+            say("OK", f"zone setting {label}: {value}")
+        else:
+            say("WARN", f"zone setting {label}: {value} (fix: {where}, {clean})")
 
 
 def layer_cache(host):
@@ -358,11 +482,16 @@ def layers(remote, connections_count):
     failed |= layer_records(entries, tunnel_id, zone_name, zone_id, token)
     failed |= layer_connector(connections_count)
     failed |= layer_origins(ingress)
+    public = False
     for name, host in entries:
         missing, local = layer_cache(host)
         failed |= missing
-        if local and exposure(ingress[name])[0] == "public":
-            failed |= layer_public(name, host)
+        if exposure(ingress[name])[0] == "public":
+            public = True
+            if local:
+                failed |= layer_public(name, host)
+    if public:
+        layer_zone_settings(zone_name, zone_id, token)
     return 1 if failed else 0
 
 
