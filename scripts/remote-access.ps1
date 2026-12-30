@@ -453,8 +453,15 @@ function Get-RemoteStatusCf {
         Write-RemoteStatusOk "cf: $ver (sign-in not checked)"
         return
     }
-    $null = Get-RemoteQuietOutput { & cf auth whoami }
-    if ($LASTEXITCODE -eq 0) {
+    # cf auth whoami exits 0 signed in or not (cf 1.4.0): its JSON decides, authenticated and a
+    # valid token both true. Only those two fields are read; the account is never printed.
+    $signedIn = $false
+    $who = Get-RemoteQuietOutput { & cf auth whoami --json }
+    try {
+        $parsed = ((@($who) -join "`n") | ConvertFrom-Json)
+        $signedIn = ($parsed.authenticated -eq $true) -and ($parsed.tokenValid -eq $true)
+    } catch { $signedIn = $false }
+    if ($signedIn) {
         Write-RemoteStatusOk "cf: $ver, signed in"
     } else {
         Write-RemoteStatusWarn "cf: $ver, not signed in (operator step: cf auth login)"

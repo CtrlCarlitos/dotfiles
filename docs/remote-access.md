@@ -179,9 +179,12 @@ FAIL, and each says what it saw:
   HTML is replaced and decoded in the browser by Cloudflare's script.
 - **zone setting.** Always Use HTTPS and Email Address Obfuscation are asked of
   the Cloudflare API. The tunnel certificate's token cannot read zone settings
-  (403), so both say "not checked" and name the dashboard path. Only that
-  token is tried; if it can read a setting, the line shows the real value.
-  Reading them with the Cloudflare CLI `cf` waits for #531.
+  (403). `status` then asks the Cloudflare CLI, `cf` (#531), when it is
+  installed and signed in (`cf auth login`): the line says "read with cf",
+  and a setting that is not clean names the `cf zones settings edit` command
+  that fixes it, for you to run. Without `cf`, or when it cannot answer, both
+  say "not checked" with the reason and the dashboard path. `status` only
+  reads; changing a zone setting stays yours.
 
 What the tunnel certificate's token can do, as found on a real zone: create a
 DNS record (`cloudflared tunnel route dns`), read the zone (pending or active,
