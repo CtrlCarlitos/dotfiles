@@ -818,11 +818,14 @@ function Install-NpmGlobalLatest {
     return $true
 }
 
+# -Line (a catalog record's npm_major, #531) makes "latest" the newest <Line>.x the registry has,
+# and sets $script:NpmNewerMajor to the registry's latest when that is a later major.
 function Test-NpmGlobalCurrent {
-    param([Parameter(Mandatory)][string]$Package)
+    param([Parameter(Mandatory)][string]$Package, [string]$Line = '')
 
     $script:NpmCurrentVersion = ''
     $script:NpmLatestVersion = ''
+    $script:NpmNewerMajor = ''
     $previous = $ErrorActionPreference
     # PS 5.1 promotes native stderr to a terminating error under Stop; the answer is the signal.
     $ErrorActionPreference = 'Continue'
@@ -841,8 +844,13 @@ function Test-NpmGlobalCurrent {
         }
         # One retry, twenty seconds each: npm's defaults wait minutes on a degraded link ("NPM packages 9-13s"
         # on a run with nothing to upgrade, and 41 s for one `npm view` in the installer).
-        $want = Get-NpmLatestVersion -Package $Package -TimeoutSeconds 20
-        if (-not $want) { $want = ((npm view $Package version --fetch-retries=1 --fetch-timeout=20000 2>$null) | Out-String).Trim() }
+        $latest = Get-NpmLatestVersion -Package $Package -TimeoutSeconds 20
+        if (-not $latest) { $latest = ((npm view $Package version --fetch-retries=1 --fetch-timeout=20000 2>$null) | Out-String).Trim() }
+        $want = $latest
+        if ($Line) {
+            $want = Get-NpmLineLatestVersion -Package $Package -Line $Line
+            if ($latest -match '^(\d+)\.' -and [int]$Matches[1] -gt [int]$Line) { $script:NpmNewerMajor = $latest }
+        }
         $script:NpmLatestVersion = $want
         if ($have -and $have -eq $want) {
             $script:NpmCurrentVersion = $have
@@ -851,6 +859,27 @@ function Test-NpmGlobalCurrent {
         return $false
     }
     catch { return $false }
+    finally { $ErrorActionPreference = $previous }
+}
+
+# The newest <Line>.x of an npm package, from `npm view <pkg>@<Line> version --json` (a string for one
+# match, an array for several); '' when npm cannot say. Prereleases are left out, as the range does.
+function Get-NpmLineLatestVersion {
+    param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Line)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $raw = ((npm view "$($Package)@$($Line)" version --json --fetch-retries=1 --fetch-timeout=20000 2>$null) | Out-String).Trim()
+        if (-not $raw) { return '' }
+        $best = $null
+        foreach ($v in @($raw | ConvertFrom-Json)) {
+            if ("$v" -notmatch '^\d+\.\d+\.\d+$') { continue }
+            if ($null -eq $best -or [version]"$v" -gt [version]$best) { $best = "$v" }
+        }
+        if ($null -eq $best) { return '' }
+        return $best
+    }
+    catch { return '' }
     finally { $ErrorActionPreference = $previous }
 }
 

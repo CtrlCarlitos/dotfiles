@@ -81,6 +81,11 @@ never automates provider authentication:
 - `cloudflared tunnel login`, then `cloudflared tunnel create <name>` — the
   resulting credential file `~/.cloudflared/<tunnel-id>.json` is machine-local
   and is never committed.
+- `cf auth login` signs in the Cloudflare CLI, `cf`, which the `remote_access`
+  group installs (#531). Its credentials stay in `cf`'s own store; a token for
+  unattended use (`CLOUDFLARE_API_TOKEN`) belongs in machine-local data
+  (`docs/secrets.md`), never in tracked files. Reaching the Cloudflare API from
+  a guarded agent session stays an operator egress grant.
 - Create one Cloudflare Access application and allow policy per
   Access-protected hostname, with MFA enforced by your identity provider. Its
   team name and audience tag go into the hostname's `access` table.

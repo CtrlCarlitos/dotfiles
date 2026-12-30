@@ -105,9 +105,9 @@ out="$(run_install "$good")"
 pass
 
 # --- dot upgrade -------------------------------------------------------------------------------
-grep -Fq "{{ range .catalog.packages }}{{ if hasKey . \"npm\" }}{{ .npm }} {{ end }}{{ end }}" "$repo_root/scripts/update_ai_tools.sh" ||
+grep -Fq "{{ range .catalog.packages }}{{ if hasKey . \"npm\" }}{{ .npm }}{{ if hasKey . \"npm_major\" }}@{{ .npm_major }}{{ end }} {{ end }}{{ end }}" "$repo_root/scripts/update_ai_tools.sh" ||
     fail "update_ai_tools.sh must update the catalog's npm globals"
-grep -Fq "{{ range .catalog.packages }}{{ if hasKey . \"npm\" }}{{ .npm }} {{ end }}{{ end }}" "$repo_root/scripts/update_ai_tools.ps1" ||
+grep -Fq "{{ range .catalog.packages }}{{ if hasKey . \"npm\" }}{{ .npm }}{{ if hasKey . \"npm_major\" }}@{{ .npm_major }}{{ end }} {{ end }}{{ end }}" "$repo_root/scripts/update_ai_tools.ps1" ||
     fail "update_ai_tools.ps1 must update the catalog's npm globals"
 # the Linux note names what is installed and nothing owns - the desktop .debs - and nothing that
 # is absent (WSL has no desktop apps; it used to list Docker Desktop there). lychee and vale

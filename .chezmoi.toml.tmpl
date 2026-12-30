@@ -182,7 +182,7 @@
     antigravity_desktop = {{ if and $interactive $isHost }}{{ promptBoolOnce . "packages.antigravity_desktop" "Install antigravity_desktop (Antigravity 2.0 app)" false }}{{ else }}false{{ end }}
 
     # remote_access - private mesh access and approved app tunneling; no login/config.
-    remote_access = {{ if $interactive }}{{ promptBoolOnce . "packages.remote_access" "Install remote_access (Tailscale, cloudflared; no login or tunnel setup)" false }}{{ else }}false{{ end }}
+    remote_access = {{ if $interactive }}{{ promptBoolOnce . "packages.remote_access" "Install remote_access (Tailscale, cloudflared, cf; no login or tunnel setup)" false }}{{ else }}false{{ end }}
 
     # remote_access_server - explicit SSH-server prerequisite opt-in; never preset.
     remote_access_server = {{ if $interactive }}{{ promptBoolOnce . "packages.remote_access_server" "Install remote_access_server prerequisites (manual SSH setup required)" false }}{{ else }}false{{ end }}

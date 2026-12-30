@@ -85,21 +85,32 @@ if (Get-Command npm -ErrorAction SilentlyContinue) {
             Update-CodexNpm -Package $codexPkg
         }
     }
-    # The package catalog's npm globals (field `npm`: markdownlint-cli2), read at runtime
+    # The package catalog's npm globals (field `npm`: markdownlint-cli2, cf), read at runtime
     # like the codex name. Updated only when installed and behind; `dot up` installs them.
+    # A record with npm_major comes as name@major (cf@1, #531) and stays on that line: the
+    # newest <major>.x, never a later major, which is named when it is out.
     $npmTools = @()
     # Templates with a double quote go to chezmoi on STDIN: Windows PowerShell 5.1 strips the
     # quotes inside a native argument (`hasKey . "npm"` reached chezmoi as `hasKey . npm`).
-    try { $npmTools = @((('{{ range .catalog.packages }}{{ if hasKey . "npm" }}{{ .npm }} {{ end }}{{ end }}' | chezmoi execute-template | Out-String).Trim() -split ' ') | Where-Object { $_ }) } catch { Write-Verbose "npm tool list probe failed: $($_.Exception.Message)" }
-    foreach ($npmTool in $npmTools) {
+    try { $npmTools = @((('{{ range .catalog.packages }}{{ if hasKey . "npm" }}{{ .npm }}{{ if hasKey . "npm_major" }}@{{ .npm_major }}{{ end }} {{ end }}{{ end }}' | chezmoi execute-template | Out-String).Trim() -split ' ') | Where-Object { $_ }) } catch { Write-Verbose "npm tool list probe failed: $($_.Exception.Message)" }
+    foreach ($npmSpec in $npmTools) {
+        $npmTool = $npmSpec
+        $npmLine = ''
+        if ($npmSpec -match '^(.+)@(\d+)$') { $npmTool = $Matches[1]; $npmLine = $Matches[2] }
         npm ls -g --depth=0 $npmTool 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) { continue }
-        if (Test-NpmGlobalCurrent $npmTool) {
+        if (Test-NpmGlobalCurrent -Package $npmTool -Line $npmLine) {
             Write-Host "  $npmTool is current ($script:NpmCurrentVersion)"
+        } elseif ($npmLine -and -not $script:NpmLatestVersion) {
+            Write-Host "  ${npmTool}: could not tell the newest $npmLine.x - skipping"
         } else {
-            if (-not (Install-NpmGlobalLatest -Name $npmTool -Version $script:NpmLatestVersion -Arguments @("$($npmTool)@latest"))) {
+            $npmTarget = if ($npmLine) { "$($npmTool)@$($script:NpmLatestVersion)" } else { "$($npmTool)@latest" }
+            if (-not (Install-NpmGlobalLatest -Name $npmTool -Version $script:NpmLatestVersion -Arguments @($npmTarget))) {
                 Write-Host "  $npmTool upgrade failed - continuing" -ForegroundColor Red
             }
+        }
+        if ($script:NpmNewerMajor) {
+            Write-Host "  $npmTool $($script:NpmNewerMajor) is out; staying on the $npmLine.x line (npm_major in .chezmoidata/packages.yaml)"
         }
     }
 } else {

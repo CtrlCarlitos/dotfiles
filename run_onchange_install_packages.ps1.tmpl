@@ -916,13 +916,9 @@ Add-DotTimingMark -Name 'Node.js'
 Install-Node
 {{- end }}
 
-{{- if $modern_cli }}
-# Modern CLI tools
-{{ includeTemplate "choco-packages" (dict "group" "modern_cli" "catalog" .catalog.packages) }}
-{{ includeTemplate "winget-packages" (dict "group" "modern_cli" "catalog" .catalog.packages) }}
-
-# The catalog's npm globals (field `npm`: markdownlint-cli2), each only when it is missing;
-# `dot upgrade` keeps them current. Same names on every OS.
+# The catalog's npm globals (field `npm`: markdownlint-cli2 in modern_cli, cf in remote_access),
+# each only when it is missing; `dot upgrade` keeps them current. Same names on every OS; a record
+# with npm_major installs as name@major (cf@1, #531). Defined for every group that calls it.
 function Install-NpmCatalogTool {
     param([string[]]$Package)
     if (@($Package).Count -eq 0) { return }
@@ -939,9 +935,10 @@ function Install-NpmCatalogTool {
     # Native stderr throws under Stop on Windows PowerShell 5.1; probe under Continue.
     $ErrorActionPreference = 'Continue'
     # A tool's package.json under the global prefix says it is installed (ps-npm-registry.ps1, no node
-    # start); `npm ls -g` (2 s and more) is only asked when it is not found there.
+    # start); `npm ls -g` (2 s and more) is only asked when it is not found there. A pinned spec
+    # (name@major) is always asked of npm, which knows whether the installed one is on that line.
     foreach ($npmTool in $Package) {
-        if (Get-NpmInstalledVersion -Package $npmTool) { continue }
+        if ($npmTool -notmatch '^.+@\d+$' -and (Get-NpmInstalledVersion -Package $npmTool)) { continue }
         npm ls -g --depth=0 $npmTool 2>$null | Out-Null
         if ($LASTEXITCODE -eq 0) { continue }
         Write-Host "  Installing $npmTool (npm)..." -ForegroundColor Yellow
@@ -950,7 +947,13 @@ function Install-NpmCatalogTool {
     }
     if ($resumeSection) { Add-DotTimingMark -Name $resumeSection }
 }
-Install-NpmCatalogTool -Package @('{{ includeTemplate "pkg-names" (dict "manager" "npm" "group" "modern_cli" "catalog" .catalog.packages) }}' -split ' ' | Where-Object { $_ })
+
+{{- if $modern_cli }}
+# Modern CLI tools
+{{ includeTemplate "choco-packages" (dict "group" "modern_cli" "catalog" .catalog.packages) }}
+{{ includeTemplate "winget-packages" (dict "group" "modern_cli" "catalog" .catalog.packages) }}
+
+Install-NpmCatalogTool -Package @('{{ includeTemplate "npm-specs" (dict "group" "modern_cli" "catalog" .catalog.packages) }}' -split ' ' | Where-Object { $_ })
 
 # The catalog's PowerShell Gallery modules (field `psgallery`: PSScriptAnalyzer), each only when it
 # is missing; `dot upgrade` keeps them current. One copy for both shells (scripts/lib/ps-psgallery.ps1).
@@ -980,6 +983,8 @@ if ($psGalleryModules.Count -gt 0) {
 # Remote access tools are intentionally separate from desktop applications.
 {{ includeTemplate "choco-packages" (dict "group" "remote_access" "catalog" .catalog.packages) }}
 {{ includeTemplate "winget-packages" (dict "group" "remote_access" "catalog" .catalog.packages) }}
+# cf, the Cloudflare CLI (#531): an npm global, held on its major line (cf@1).
+Install-NpmCatalogTool -Package @('{{ includeTemplate "npm-specs" (dict "group" "remote_access" "catalog" .catalog.packages) }}' -split ' ' | Where-Object { $_ })
 {{- end }}
 
 {{- if $agent_toolkit }}

@@ -34,7 +34,7 @@ the persisted `[data.packages]` section is emitted in.
 | `antigravity_cli` | Antigravity CLI (agy) | choco `antigravity-cli` / brew cask / official script + superpowers + skills + guardrail antigravity plane |
 | `antigravity_desktop` | Antigravity 2.0 app | Win choco `antigravity`; mac 2.0 dmg; Linux 2.0 x64/arm64 (pinned hub-channel URLs) |
 | `dev_desktop` | Human desktop apps | Chrome, VS Code, Orca, Ghostty (Mac/Linux), Docker Desktop, CodexBar, ScreenRec, Termius, Handy… |
-| `remote_access` | Private mesh access and approved app tunneling | Tailscale and cloudflared; installs tools only, no sign-in, tunnel, or service setup |
+| `remote_access` | Private mesh access and approved app tunneling | Tailscale, cloudflared and the Cloudflare CLI `cf` (npm, held on 1.x); installs tools only, no sign-in, tunnel, or service setup |
 | `remote_access_server` | Explicit SSH-server prerequisite opt-in | OpenSSH-server prerequisites only; no keys, firewall, service, or configuration changes |
 | `guardrail` | Agent guardrails | opt-in desired state, passed to the pinned agent-guardrails installer: true = `--state enabled`; false = `--state disabled` only if a binary exists, never a download (never auto-removed). See [guardrail-install.md](guardrail-install.md) |
 | `mobile_dev` | Opt-in Expo/Android mobile development tooling | Maestro, agent-device, Expo MCP, Android SDK/emulator on Windows; forces `agent_toolkit` on. See [mobile-development.md](mobile-development.md) |

@@ -38,7 +38,7 @@ Toggle package groups (space=toggle, a=all, enter=confirm)
   [ ] antigravity_cli   Antigravity CLI (agy) + Superpowers + skills
   [ ] antigravity_desktop  Antigravity 2.0 app
   [ ] dev_desktop       Human desktop apps (Chrome, VS Code, Docker Desktop...)
-  [ ] remote_access     Tailscale and cloudflared tools (no sign-in or tunnel setup)
+  [ ] remote_access     Tailscale, cloudflared and cf tools (no sign-in or tunnel setup)
   [ ] remote_access_server  OpenSSH-server prerequisites (manual setup required)
   [x] guardrail         Agent guardrails (hook enforcement)
   [ ] mobile_dev        Opt-in Expo/Android mobile dev tooling (Maestro, forces agent_toolkit on)
