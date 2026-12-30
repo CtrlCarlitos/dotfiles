@@ -85,7 +85,7 @@
     antigravity_desktop = false
 
     # remote_access — Private mesh access and approved app tunneling
-    #                 (Tailscale, cloudflared). No login or tunnel setup.
+    #                 (Tailscale, cloudflared, cf). No login or tunnel setup.
     remote_access = false
 
     # remote_access_server — Explicit SSH-server prerequisite opt-in.

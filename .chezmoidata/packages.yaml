@@ -650,6 +650,18 @@ catalog:
       winget: Cloudflare.cloudflared
       choco_was: cloudflared
       note: "apt: Cloudflare's repo by procedure"
+    - id: cf
+      group: remote_access
+      npm: cf
+      npm_major: "1"
+      note: >-
+        Cloudflare's CLI for the public API and Workers (#531): npm global on
+        every OS (installs `cf` and `cloudflare`; needs Node 22.19+), so no
+        manager column names it. npm_major holds it on the 1.x line, the one
+        Cloudflare publishes - older `cf` releases on npm were an unrelated
+        package: dot up installs cf@1, dot upgrade moves it to the newest 1.x
+        and says when a later major is out. Not `cf self-update`, which would
+        leave the pin. Sign-in (`cf auth login`) is manual.
 
     # ---------------------------------------------------- agent groups
     - id: act

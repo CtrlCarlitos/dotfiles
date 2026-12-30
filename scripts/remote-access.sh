@@ -401,8 +401,45 @@ ra_status_serve() {
     return 0
 }
 
+# ra_status_cf: the Cloudflare CLI (#531) - its version and whether it is signed in, never
+# the account. Sign-in stays the operator's (cf auth login). On WSL a cf found under /mnt is
+# the Windows copy (invariant #21), not one this side installed. RA_TUNNEL_LAYERS=0 (the
+# offline status tests) leaves the sign-in, which asks Cloudflare, unchecked.
+ra_status_cf() {
+    local cf_bin ver
+    cf_bin="$(command -v cf 2>/dev/null || true)"
+    if [ -z "$cf_bin" ]; then
+        ra_warn 'cf: not installed (the remote_access group installs it: dot up)'
+        return 0
+    fi
+    case "$cf_bin" in
+        /mnt/*)
+            ra_warn "cf: only the Windows copy is on PATH (${cf_bin}); the remote_access group installs this side's: dot up"
+            return 0 ;;
+    esac
+    ver="$(ra_cf_run 15 --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+    if [ "${RA_TUNNEL_LAYERS:-1}" = 0 ]; then
+        ra_ok "cf: ${ver:-installed} (sign-in not checked)"
+    elif ra_cf_run 20 auth whoami >/dev/null; then
+        ra_ok "cf: ${ver:-installed}, signed in"
+    else
+        ra_warn "cf: ${ver:-installed}, not signed in (operator step: cf auth login)"
+    fi
+}
+
+ra_cf_run() { # SECONDS ARGS... - cf with no stdin and stderr dropped, under timeout when there is one
+    local seconds="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$seconds" cf "$@" </dev/null 2>/dev/null
+    else
+        cf "$@" </dev/null 2>/dev/null
+    fi
+}
+
 ra_status_cloudflare() {
     printf 'Cloudflare:\n'
+    ra_status_cf
     if ! command -v cloudflared >/dev/null 2>&1; then
         ra_warn 'cloudflared: not installed'
         return 0

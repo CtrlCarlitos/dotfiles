@@ -27,16 +27,30 @@ deferred() { case ",${DOTUPGRADE_DEFER:-}," in *,"$1",*) return 0 ;; *) return 1
 # installed, registry unreachable - returns 1 and the caller installs as before.
 CURRENT_NPM_VERSION=""
 LATEST_NPM_VERSION=""
+NEWER_NPM_MAJOR=""
 # <label>, when given, opens a timing sub-mark before each of the two npm calls ("<label>: npm ls",
 # "<label>: npm view"): three WSL runs booked "NPM: codex" at 6-8 s against ~2.5 s for the same
 # calls in isolation (2026-10-13), and the next slow run has to name which one.
+# <line>, when given (a catalog record's npm_major, #531), makes "latest" the newest
+# <line>.x the registry has, and sets NEWER_NPM_MAJOR to the registry's latest when that is
+# a later major - the caller says so and stays on the line.
 npm_global_current() {
-    local pkg="$1" label="${2:-}" have want
+    local pkg="$1" label="${2:-}" line="${3:-}" have want latest
+    LATEST_NPM_VERSION=""
+    NEWER_NPM_MAJOR=""
     command -v jq &>/dev/null || return 1
     [ -z "$label" ] || dot_timing_mark "$label: npm ls"
     have="$(npm ls -g "$pkg" --depth=0 --json 2>/dev/null | jq -b -r --arg p "$pkg" '.dependencies[$p].version // empty' 2>/dev/null)" || have=""
     [ -z "$label" ] || dot_timing_mark "$label: npm view"
-    want="$(npm view "$pkg" version 2>/dev/null | tr -d '[:space:]')" || want=""
+    if [ -n "$line" ]; then
+        want="$(npm view "$pkg@$line" version --json 2>/dev/null | jq -b -r '[if type == "array" then .[] else . end | select(type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))] | max_by(split(".") | map(tonumber)) // empty' 2>/dev/null)" || want=""
+        latest="$(npm view "$pkg" version 2>/dev/null | tr -d '[:space:]')" || latest=""
+        case "$latest" in
+            [0-9]*.*) [ "${latest%%.*}" -gt "$line" ] 2>/dev/null && NEWER_NPM_MAJOR="$latest" ;;
+        esac
+    else
+        want="$(npm view "$pkg" version 2>/dev/null | tr -d '[:space:]')" || want=""
+    fi
     LATEST_NPM_VERSION="$want"
     [ -n "$have" ] && [ "$have" = "$want" ] && CURRENT_NPM_VERSION="$have"
 }
@@ -140,16 +154,27 @@ if command -v npm &>/dev/null; then
             upgrade_codex_npm "$CODEX_PKG"
         fi
     fi
-    # The package catalog's npm globals (field `npm`: markdownlint-cli2), read at runtime
+    # The package catalog's npm globals (field `npm`: markdownlint-cli2, cf), read at runtime
     # like the codex name. Updated only when installed and behind; `dot up` installs them.
-    for npm_tool in $(chezmoi execute-template '{{ range .catalog.packages }}{{ if hasKey . "npm" }}{{ .npm }} {{ end }}{{ end }}' 2>/dev/null || true); do
+    # A record with npm_major comes as name@major (cf@1, #531) and stays on that line: the
+    # newest <major>.x, never a later major, which is named when it is out.
+    for npm_spec in $(chezmoi execute-template '{{ range .catalog.packages }}{{ if hasKey . "npm" }}{{ .npm }}{{ if hasKey . "npm_major" }}@{{ .npm_major }}{{ end }} {{ end }}{{ end }}' 2>/dev/null || true); do
+        npm_tool="$npm_spec" npm_line=""
+        if [[ "$npm_spec" =~ ^(.+)@([0-9]+)$ ]]; then
+            npm_tool="${BASH_REMATCH[1]}" npm_line="${BASH_REMATCH[2]}"
+        fi
         dot_timing_mark "NPM: $npm_tool"
         npm ls -g --depth=0 "$npm_tool" >/dev/null 2>&1 || continue
-        if npm_global_current "$npm_tool"; then
+        if npm_global_current "$npm_tool" "" "$npm_line"; then
             echo "   $npm_tool is current ($CURRENT_NPM_VERSION)"
+        elif [ -n "$npm_line" ] && [ -z "$LATEST_NPM_VERSION" ]; then
+            echo "   $npm_tool: could not tell the newest ${npm_line}.x - skipping"
+        elif [ -n "$npm_line" ]; then
+            npm_global_upgrade "$npm_tool" "$LATEST_NPM_VERSION" "${npm_tool}@${LATEST_NPM_VERSION}" || echo "   $npm_tool upgrade failed - continuing"
         else
             npm_global_upgrade "$npm_tool" "$LATEST_NPM_VERSION" "${npm_tool}@latest" || echo "   $npm_tool upgrade failed - continuing"
         fi
+        [ -z "$NEWER_NPM_MAJOR" ] || echo "   $npm_tool $NEWER_NPM_MAJOR is out; staying on the ${npm_line}.x line (npm_major in .chezmoidata/packages.yaml)"
     done
 else
     echo "⚠️  npm not found. Skipping npm packages."

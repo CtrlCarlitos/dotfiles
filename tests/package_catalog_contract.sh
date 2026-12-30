@@ -136,6 +136,11 @@ for i, r in enumerate(cat):
 
     if r.get("major", "1") not in ("1", "2"):
         err(where + ": major %r - only '1' or '2' (opencodeMajor)" % r.get("major"))
+    if "npm_major" in r:
+        if "npm" not in r:
+            err(where + ": npm_major without npm (it pins an npm global's major line)")
+        if not str(r["npm_major"]).isdigit():
+            err(where + ": npm_major %r - a major number such as \"1\"" % r["npm_major"])
 
 # The installer's view for one opencodeMajor: records of the other major never render.
 def ps_names(major):

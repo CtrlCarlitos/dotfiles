@@ -437,8 +437,33 @@ function Get-RemoteStatusServe {
     }
 }
 
+function Get-RemoteStatusCf {
+    # The Cloudflare CLI (#531): its version and whether it is signed in, never the
+    # account (the ra_status_cf twin). Sign-in stays the operator's: cf auth login.
+    # RA_TUNNEL_LAYERS=0 (the offline status tests) leaves the sign-in unchecked.
+    if (-not (Get-Command cf -ErrorAction SilentlyContinue)) {
+        Write-RemoteStatusWarn 'cf: not installed (the remote_access group installs it: dot up)'
+        return
+    }
+    $ver = ''
+    $out = Get-RemoteQuietOutput { & cf --version }
+    if ("$out" -match '(\d+\.\d+\.\d+)') { $ver = $Matches[1] }
+    if (-not $ver) { $ver = 'installed' }
+    if ($env:RA_TUNNEL_LAYERS -eq '0') {
+        Write-RemoteStatusOk "cf: $ver (sign-in not checked)"
+        return
+    }
+    $null = Get-RemoteQuietOutput { & cf auth whoami }
+    if ($LASTEXITCODE -eq 0) {
+        Write-RemoteStatusOk "cf: $ver, signed in"
+    } else {
+        Write-RemoteStatusWarn "cf: $ver, not signed in (operator step: cf auth login)"
+    }
+}
+
 function Get-RemoteStatusCloudflare {
     Write-Host 'Cloudflare:'
+    Get-RemoteStatusCf
     if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) {
         Write-RemoteStatusWarn 'cloudflared: not installed'
         return

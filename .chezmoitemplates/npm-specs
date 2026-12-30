@@ -1,0 +1,18 @@
+{{- /*
+  Space-separated npm install specs for one group, from the catalog in
+  .chezmoidata/packages.yaml (field `npm`): the package name, or name@major
+  when the record pins a major line with `npm_major` (cf@1, #531). Used by
+  both installers:
+
+    install_npm_tools {{ includeTemplate "npm-specs" (dict "group" "remote_access" "catalog" .catalog.packages) }}
+
+  Order is catalog order; emits nothing when no tool in the group has `npm`.
+  The final action ends with -}} so the fragment's trailing newline is
+  trimmed (see pkg-names).
+*/ -}}
+{{- $first := true }}
+{{- range .catalog }}
+{{- if and (eq .group $.group) (hasKey . "npm") }}
+{{- if not $first }} {{ end }}{{ .npm }}{{ if hasKey . "npm_major" }}@{{ .npm_major }}{{ end }}{{ $first = false }}
+{{- end }}
+{{- end -}}
