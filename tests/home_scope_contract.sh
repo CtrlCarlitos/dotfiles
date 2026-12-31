@@ -20,6 +20,15 @@ for p in 'tests/**' 'scripts/**' 'AGENTS.md' 'graft/**' 'guardrail.toml' 'devcon
     grep -Fq "$p" "$ignore" || fail ".chezmoiignore: '$p' must never be applied to \$HOME"
 done
 
+# guardrail.toml is per machine: web hosts are granted with --scope global,
+# so the repo neither tracks nor commits an overlay (docs/guardrail-install.md).
+if git -C "$repo_root" rev-parse --git-dir >/dev/null 2>&1; then
+    ! git -C "$repo_root" ls-files --error-unmatch guardrail.toml >/dev/null 2>&1 \
+        || fail "guardrail.toml must not be tracked: grant web hosts machine wide instead"
+    git -C "$repo_root" check-ignore -q --no-index guardrail.toml \
+        || fail ".gitignore: a local guardrail.toml must stay uncommitted"
+fi
+
 # Unix-only trees: no zsh or tmux runs on Windows (WSL has its own home).
 for p in '.oh-my-zsh/**' '.tmux/**'; do
     grep -Fq "$p" "$ignore" || fail ".chezmoiignore: '$p' must be excluded on Windows"

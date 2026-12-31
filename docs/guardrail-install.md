@@ -268,55 +268,45 @@ the pinned release's installer by hand with `--uninstall` (`-Uninstall`), or
 add `--purge` (`-Purge`) to delete guardrail's state too. The agent-guardrails
 OPERATIONS.md lists what each one removes.
 
-## Config the dotfiles ship
+## Web hosts are granted per machine
 
-The repo root carries a `guardrail.toml` — guardrail's own config overlay:
+The dotfiles ship no guardrail config. The web hosts agents may read with
+`guardrail fetch` are granted machine wide, in each environment's own
+`waivers.toml` (`~/.config/guardrail/waivers.toml`; `%APPDATA%\guardrail`
+on Windows). Each environment has its own file, so Windows and every WSL
+distro need the grant.
 
-```toml
-[slots]
-  web_hosts = ["starship.rs", "code.claude.com", "opencode.ai", "raw.githubusercontent.com"]
-```
+The repo used to carry a `guardrail.toml` overlay listing these hosts in a
+`web_hosts` slot. An overlay only *requests* hosts (guardrail treats the
+repo as untrusted input), so each one had to be granted anyway, and each
+new host was a local edit to a tracked file that left the source dir dirty,
+which `dot doctor` flags. The file is gone, and `.gitignore` keeps a local
+one out of commits.
 
-Location semantics matter here: guardrail reads this overlay from the
-**source repo** (the chezmoi source dir), not from `$HOME`. A
-`guardrail.toml` copy in `$HOME` is dead weight — `guardrail doctor` run
-there reports `overlay: none` — which is why the file is on
-`.chezmoiignore`'s never-deploy list, pinned by
-`tests/home_scope_contract.sh`. The four shipped entries are docs/release
-sites the prompt and agent configs reference (`opencode.ai` and
-`raw.githubusercontent.com` were added in #321 for the pwsh install); edit
-the file in the repo to change them — never a `$HOME` copy, which nothing
-reads.
-
-### The repo cannot grant itself a host
-
-Shipping a host here only *requests* it. Guardrail treats the repo overlay
-as untrusted input, so each entry must also be authorized by the operator
-in `~/.config/guardrail/waivers.toml` (`%APPDATA%\guardrail` on Windows).
-Until it is, every hook event prints a pair of lines like:
+Grant the hosts once per environment, as the operator, from a normal shell
+— not from inside an agent session, where guardrail denies it under
+`P5.self-config` ("the guarded plane cannot change its own guardrail
+posture"):
 
 ```text
-guardrail: repo requested web_hosts entry starship.rs, which is NOT
-authorized in ~/.config/guardrail/waivers.toml — DROPPED
+guardrail egress grant --scope global --host starship.rs,code.claude.com,opencode.ai,raw.githubusercontent.com,maestro.dev,docs.maestro.dev,developer.android.com,docs.expo.dev,learn.microsoft.com,ubuntu.com,lab-agt-ubu-des,lab-dot-ubu-des,lab-agt-win-pro,lab-dot-win-hom,github.com,release-assets.githubusercontent.com,developers.cloudflare.com
 ```
 
-That is on *every tool call in every agent session*, so an unauthorized
-overlay is loud rather than silent. Authorize the entries once, as the
-operator, from a normal shell — not from inside an agent session, where
-guardrail denies it under `P5.self-config` ("the guarded plane cannot
-change its own guardrail posture"):
-
-```text
-guardrail egress grant --scope repo --host starship.rs,code.claude.com,opencode.ai,raw.githubusercontent.com
-```
-
-(`--host` takes a comma-separated list, so all of a repo's requested hosts
-can be authorized in one call.)
+These are the docs and release sites the prompt and agent configs reference
+(`opencode.ai` and `raw.githubusercontent.com` for the pwsh install, #321),
+the mobile_dev docs, the lab VM hosts (#466, #517), GitHub release assets
+(#510) and the Cloudflare docs (#531). `--host` takes a comma-separated
+list; add a host later with the same command.
 
 The grants land in `waivers.toml`'s `[web_hosts]` table, which
 `dotbackup`/`dotrestore` carry between machines (see
-[backup-restore.md](backup-restore.md)) — so this is a once-per-operator
-step, not once per clone.
+[backup-restore.md](backup-restore.md)), so a restored machine has them.
+A new machine or lab VM needs the command once.
+
+A local `guardrail.toml` in the source dir, if one appears, stays
+uncommitted and is on `.chezmoiignore`'s never-deploy list, pinned by
+`tests/home_scope_contract.sh`: a copy in `$HOME` would be dead weight
+(`guardrail doctor` run there reports `overlay: none`).
 
 ## Caveats
 

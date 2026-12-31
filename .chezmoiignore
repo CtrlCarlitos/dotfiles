@@ -69,8 +69,10 @@ scripts/**
 #   graft/       - the context graph of the removed Graft integration: a source
 #                  tree that was `graft init`-ed keeps it until deleted by hand,
 #                  and without this line `chezmoi apply` would copy it to ~/graft
-#   guardrail.toml - guardrail reads its overlay from the SOURCE repo; `guardrail
-#                  doctor` run in $HOME reports "overlay: none", so the copy is dead
+#   guardrail.toml - no longer tracked (hosts are granted machine wide, see
+#                  docs/guardrail-install.md), but a local one may exist; guardrail
+#                  reads an overlay from the SOURCE repo, and `guardrail doctor` run
+#                  in $HOME reports "overlay: none", so a copy there is dead
 AGENTS.md
 graft/**
 guardrail.toml
