@@ -11,7 +11,7 @@ skills without the whole thing.
 
 ## Current state (2026-10-05)
 
-- **Catalog**: 27 curated skills, `scripts/curated-agent-skills.txt` (one name
+- **Catalog**: 28 curated skills, `scripts/curated-agent-skills.txt` (one name
   per line; the single source of truth for the verify pass and the OpenCode
   command shims).
 - **Sources** (8 `skills add` calls, in order): `mattpocock/skills` (12:
@@ -21,9 +21,10 @@ skills without the whole thing.
   `anthropics/skills` (`frontend-design`),
   `vercel-labs/skills` (`find-skills`), `vercel-labs/agent-browser`
   (`agent-browser`), `CtrlCarlitos/skills` — our own repo, three adds:
-  `skill-creator` (fork of Anthropic's), `code-search`, and the nine-skill
+  `skill-creator` (fork of Anthropic's), `code-search`, and the ten-skill
   batch `mp-code-review`, `deliver`, `git-editor-config`, `release-notes`,
-  `repo-policy`, `show-me`, `study-coach`, `update-docs`, `council` — and
+  `repo-policy`, `show-me`, `study-coach`, `update-docs`, `council`,
+  `cloudflare` — and
   `Leonxlnx/taste-skill` (`design-taste-frontend`).
 - **Agents**: Claude Code, OpenCode and Codex through the `skills` CLI
   (`.chezmoidata/agents.yaml` `skills.agents`); Antigravity CLI by copying the
@@ -509,10 +510,11 @@ is gone from all four consumers.
 
 One `skills add` for the batch (`CtrlCarlitos/skills`, same repo as
 `skill-creator` and `code-search`; nine names since `council` joined on
-2026-12-01, see the next section):
+2026-12-01 and ten since `cloudflare` joined on 2026-12-30, see the next
+sections):
 
 ```sh
-npx --yes --loglevel=error skills@latest add CtrlCarlitos/skills -s mp-code-review deliver git-editor-config release-notes repo-policy show-me study-coach update-docs council -a claude-code opencode codex -g -y --copy
+npx --yes --loglevel=error skills@latest add CtrlCarlitos/skills -s mp-code-review deliver git-editor-config release-notes repo-policy show-me study-coach update-docs council cloudflare -a claude-code opencode codex -g -y --copy
 ```
 
 **Boundaries.** The three audit skills (`git-editor-config`, `repo-policy`,
@@ -551,6 +553,27 @@ Members read; only the coordinator changes code.
 **State-key note.** The batch's key is unchanged; the missing `council`
 directory makes the batch stale, so the first `dot upgrade` after this change
 reinstalls the nine once.
+
+## Curated set widened (2026-12-30): +1 our skill, cloudflare
+
+`cloudflare` landed in `CtrlCarlitos/skills` on 2026-12-30 (#62 there) for
+#531, which put Cloudflare's official CLI `cf` in the `remote_access` group
+(held on 1.x). It joins the same batch — no new `skills add`, still 8
+controlled `npx` calls. Only its `SKILL.md` is installed; its `evals/` stay
+in that repo.
+
+| Skill | What it does |
+| :-- | :-- |
+| `cloudflare` | for any task that touches Cloudflare (zones, DNS, Workers, Pages, R2, KV, D1, tunnels, Access, zone settings, cache): which CLI to run (`cf`, or the project's own `wrangler`), how to look a `cf` command up instead of writing it from memory, and which steps stay with the operator |
+
+**Boundaries.** Sign-in (`cf auth login`), tokens and `cf` updates stay with
+the operator; the skill never runs them. It does not trigger for a site that
+is only hosted behind Cloudflare when the work never touches Cloudflare
+itself.
+
+**State-key note.** The batch's key is unchanged; the missing `cloudflare`
+directory makes the batch stale, so the first `dot upgrade` after this change
+reinstalls the ten once.
 
 ## GStack — do not wire in
 
@@ -642,6 +665,9 @@ Skills of interest: `plan-devex-review`, `devex-review`, `qa-only`,
     `tests/agent_skill_wiring_contract.sh` pin both facts and the fork source.
 10. ✅ 2026-12-01: `council` from `CtrlCarlitos/skills` added to the batch in
     all four files (see "Curated set widened (2026-12-01)"). Catalog: 27
+    entries; still 8 controlled `npx` calls.
+11. ✅ 2026-12-30: `cloudflare` from `CtrlCarlitos/skills` added to the batch
+    in all four files (see "Curated set widened (2026-12-30)"). Catalog: 28
     entries; still 8 controlled `npx` calls.
 
 Not done / open:

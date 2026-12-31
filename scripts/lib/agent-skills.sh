@@ -2007,10 +2007,12 @@ skills_add_all() {
     # its lint tooling is markdownlint-cli2/lychee/vale, already in
     # .chezmoidata/packages.yaml); council (coordinator that launches other
     # coding agents for advice, review or a vote; only on explicit request,
-    # launching members spends quota). One add: same repo as skill-creator and
+    # launching members spends quota); cloudflare (which Cloudflare CLI to run,
+    # cf or the project's wrangler, and how to look a cf command up). One add:
+    # same repo as skill-creator and
     # code-search above, one fetch - docs/skills-install-strategy.md.
     local -a cc_skills=(mp-code-review deliver git-editor-config release-notes
-        repo-policy show-me study-coach update-docs council)
+        repo-policy show-me study-coach update-docs council cloudflare)
     if skills_up_to_date CtrlCarlitos/skills "${cc_skills[@]}"; then
         info "CtrlCarlitos skills: up to date"
         record_cli_result installed "${#cc_skills[@]}"
