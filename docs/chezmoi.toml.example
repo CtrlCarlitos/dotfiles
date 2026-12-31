@@ -302,7 +302,10 @@
 #   # entry is Access-protected (an access table with the Access application's
 #   # team name and audience tag) or declared public (public = true, for a
 #   # site preview shown to visitors), never neither and never both. An agent
-#   # backend is never public.
+#   # backend is never public. For an Access-protected website, render also
+#   # writes the rule that makes cloudflared refuse a request without a valid
+#   # token for that application (#420); team is the name before
+#   # .cloudflareaccess.com, aud the application's audience tag.
 #   [data.remote_access.tunnel]
 #     id = "<machine-local tunnel id>"
 #

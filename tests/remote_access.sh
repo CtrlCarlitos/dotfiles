@@ -246,7 +246,9 @@ ra_stub "$scratch/bin" systemctl "case \"\$1 \${2:-}\" in
     \"is-active ssh\" | \"is-active xrdp\") printf 'active\n' ;;
     *) printf 'inactive\n'; exit 3 ;;
 esac"
-ra_stub "$scratch/bin" cloudflared "exit 0"
+# --config after `ingress validate` only prints help in real cloudflared (exit 0):
+# the stub fails that order so status cannot claim a validation it never ran.
+ra_stub "$scratch/bin" cloudflared 'case "$*" in *"ingress validate --config"*) exit 1 ;; esac; exit 0'
 ra_stub "$scratch/bin" tmux "case \"\$1\" in
     ls) printf 'main: 1 windows (created Sun Sep 27 10:00:00 2026)\n' ;;
 esac"
@@ -402,6 +404,15 @@ if [ -f "$cfg" ]; then
     require "$cfg" "credentials-file: $scratch/home/.cloudflared/6ff42ae2-765d-4adf-8684-a115a1b92d95.json"
     require "$cfg" '  - hostname: opencode.example.com'
     require "$cfg" '    service: http://127.0.0.1:4096'
+    # #420: the Access-protected entry makes cloudflared require its token.
+    require "$cfg" '    originRequest:'
+    require "$cfg" '      access:'
+    require "$cfg" '        required: true'
+    require "$cfg" '        teamName: example-team'
+    require "$cfg" '        audTag:'
+    require "$cfg" '          - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    grep -c 'originRequest:' "$cfg" | grep -qx 1 ||
+        fail "only the Access-protected website carries an access rule; ssh stays edge-only (got: $(cat "$cfg"))"
     require "$cfg" '  - hostname: ssh.example.com'
     require "$cfg" '    service: ssh://127.0.0.1:22'
     require "$cfg" '  - hostname: wsl.example.com'
@@ -429,6 +440,28 @@ out="$(ra_run tunnel validate 2>&1)" || rc=$?
 [ "$rc" -eq 0 ] || fail "tunnel validate must exit 0 on the rendered config (got $rc)"
 printf '%s' "$out" | grep -Fq 'tunnel config valid' ||
     fail "tunnel validate must print its verdict (got: $out)"
+printf '%s' "$out" | grep -Fq 'opencode (opencode.example.com): cloudflared requires its Access token' ||
+    fail "tunnel validate must confirm the Access rule (got: $out)"
+pass
+
+# 11b. #420: the rendered config without the access rule's `required: true`
+#      exits 1 naming the entry, so an Access-protected name never runs open.
+if [ -f "$cfg" ]; then
+    grep -v 'required: true' "$cfg" >"$scratch/home/.cloudflared/no-access-rule.yml"
+    rc=0
+    out="$(RA_TUNNEL_CONFIG="$scratch/home/.cloudflared/no-access-rule.yml" ra_run tunnel validate 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] || fail "tunnel validate must exit 1 when the Access rule is gone (got $rc)"
+    printf '%s' "$out" | grep -Fq 'opencode (opencode.example.com) is Access-protected, but its rule does not make cloudflared require the Access token' ||
+        fail "the missing Access rule must be named (got: $out)"
+    sed 's/teamName: example-team/teamName: other-team/' "$cfg" >"$scratch/home/.cloudflared/other-team.yml"
+    rc=0
+    out="$(RA_TUNNEL_CONFIG="$scratch/home/.cloudflared/other-team.yml" ra_run tunnel validate 2>&1)" || rc=$?
+    [ "$rc" -eq 1 ] || fail "tunnel validate must exit 1 when the rule names another team (got $rc)"
+    printf '%s' "$out" | grep -Fq "the rule's team or audience tag differs from its access table" ||
+        fail "a rule for another team must be named (got: $out)"
+else
+    fail "test 11b needs test 10's rendered config"
+fi
 pass
 
 # 12. validate on a hand-written config whose http origin is 0.0.0.0:
@@ -470,6 +503,12 @@ printf '%s\n' \
     'ingress:' \
     '  - hostname: opencode.example.com' \
     '    service: http://127.0.0.1:4096' \
+    '    originRequest:' \
+    '      access:' \
+    '        required: true' \
+    '        teamName: example-team' \
+    '        audTag:' \
+    '          - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' \
     '  - service: http_status:404' >"$scratch/home/.cloudflared/inline-token.yml"
 rc=0
 out="$(RA_TUNNEL_CONFIG="$scratch/home/.cloudflared/inline-token.yml" ra_run tunnel validate 2>&1)" || rc=$?

@@ -481,8 +481,10 @@ function Get-RemoteStatusCloudflare {
         return
     }
     # Validate quietly: cloudflared's errors can echo config lines, and the
-    # doctor never prints configuration content - verdict only.
-    $null = Get-RemoteQuietOutput { & cloudflared tunnel ingress validate --config $cfgPath }
+    # doctor never prints configuration content - verdict only. --config is
+    # a `tunnel` flag: placed after `ingress validate`, cloudflared prints its
+    # help and exits 0.
+    $null = Get-RemoteQuietOutput { & cloudflared tunnel --config $cfgPath ingress validate }
     if ($LASTEXITCODE -eq 0) {
         Write-RemoteStatusOk ("cloudflared: tunnel config valid (${cfgPath})")
     } else {
@@ -492,6 +494,8 @@ function Get-RemoteStatusCloudflare {
     $entries = Get-RemoteConfigValue (Get-RemoteAccessConfig) 'tunnel.ingress' $null
     if (($null -ne $entries) -and @($entries.PSObject.Properties).Count -gt 0) {
         $null = Invoke-RemoteTunnelPy -Arguments @('check')
+        # ...and each Access-protected one is enforced by cloudflared (#420).
+        $null = Invoke-RemoteTunnelPy -Arguments @('access-check', '--config-file', $cfgPath)
     }
     # The layers, each with its own failure and fix (#541): zone, records,
     # connector, origins, local resolution against public DNS, public answers.
@@ -1124,6 +1128,25 @@ function Write-TunnelConfig {
                 throw "tunnel render: ingress $($entry.Name) has no service"
             }
             $ingress += "  - hostname: ${hostname}`n    service: ${service}`n"
+            # An access table on a website makes cloudflared itself require a
+            # valid Access token for this hostname (#420): without one the
+            # request is refused before the origin, so a missing or wrong
+            # Access application keeps the name closed. Cloudflare documents
+            # the check for HTTP requests only, so ssh/rdp/tcp entries stay
+            # guarded at the edge alone. Both values land as bare YAML
+            # scalars (the ra_tunnel_render twin).
+            $team = [string](Get-RemoteConfigValue $entry.Value 'access.team' '')
+            $aud = [string](Get-RemoteConfigValue $entry.Value 'access.aud' '')
+            if ($service -notmatch '^https?://') { $team = ''; $aud = '' }
+            if (-not [string]::IsNullOrEmpty($team) -or -not [string]::IsNullOrEmpty($aud)) {
+                if ($team -cnotmatch '^(?!-)[a-z0-9-]{1,63}(?<!-)$') {
+                    throw "tunnel render: ingress $($entry.Name) has no valid access.team"
+                }
+                if ($aud -cnotmatch '^[A-Za-z0-9-]{1,128}$') {
+                    throw "tunnel render: ingress $($entry.Name) has no valid access.aud"
+                }
+                $ingress += "    originRequest:`n      access:`n        required: true`n        teamName: ${team}`n        audTag:`n          - ${aud}`n"
+            }
         }
     }
     $content = "tunnel: ${id}`ncredentials-file: $(Join-Path $home_ ".cloudflared/${id}.json")`n`ningress:`n${ingress}  - service: http_status:404`n"
@@ -1168,6 +1191,18 @@ function Test-TunnelConfig {
         return $true
     }
     return $false
+}
+
+function Test-TunnelAccess {
+    # The ra_tunnel_access_check twin: every Access-protected entry's rule in
+    # the rendered config makes cloudflared require a valid Access token for
+    # its hostname (#420). scripts/remote_tunnel.py access-check owns the
+    # rule for both twins. $true when it holds (or nothing is
+    # Access-protected), $false with the named findings otherwise.
+    param()
+    $cfgPath = $env:RA_TUNNEL_CONFIG
+    if ([string]::IsNullOrEmpty($cfgPath)) { $cfgPath = Join-Path (Get-RemoteHome) '.cloudflared/config.yml' }
+    return ((Invoke-RemoteTunnelPy -Arguments @('access-check', '--config-file', $cfgPath)) -eq 0)
 }
 
 # ---------------------------------------------------------------------------
@@ -1255,6 +1290,7 @@ function Add-TunnelIngress {
     if ($code -ne 0) { return $true }
     Write-TunnelConfig
     if (-not (Test-TunnelConfig)) { return $false }
+    if (-not (Test-TunnelAccess)) { return $false }
     Write-TunnelServiceNote
     return $true
 }
@@ -1271,6 +1307,7 @@ function Remove-TunnelIngress {
     if ($code -eq 0) { Clear-RemoteDnsCache }
     Write-TunnelConfig
     if (-not (Test-TunnelConfig)) { return $false }
+    if (-not (Test-TunnelAccess)) { return $false }
     Write-TunnelServiceNote
     return ($code -eq 0)
 }
@@ -1412,6 +1449,7 @@ function Invoke-TunnelService {
     if ([string]::IsNullOrEmpty($exe)) { throw 'tunnel service: cloudflared is not installed' }
     Write-TunnelConfig
     if (-not (Test-TunnelConfig)) { return $false }
+    if (-not (Test-TunnelAccess)) { return $false }
     if (-not (Test-RemoteElevated)) {
         Write-Host 'ACTION REQUIRED (elevated):'
         Write-Host '    from a PowerShell run as administrator: dot remote tunnel service'
@@ -1806,7 +1844,7 @@ function Invoke-RemoteAccess {
             if ($Rest.Count -gt 0) { $mode = [string]$Rest[0] }
             switch ($mode) {
                 'render'   { Write-TunnelConfig }
-                'validate' { if (-not (Test-TunnelConfig)) { exit 1 } }
+                'validate' { if (-not ((Test-TunnelConfig) -and (Test-TunnelAccess))) { exit 1 } }
                 'add'      { if (-not (Add-TunnelIngress -Arguments @($Rest | Select-Object -Skip 1))) { exit 1 } }
                 'remove'   { if (-not (Remove-TunnelIngress -Arguments @($Rest | Select-Object -Skip 1))) { exit 1 } }
                 'service'  { if (-not (Invoke-TunnelService)) { exit 1 } }

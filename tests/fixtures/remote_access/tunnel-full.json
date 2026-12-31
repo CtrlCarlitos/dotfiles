@@ -6,7 +6,11 @@
       "ingress": {
         "ssh": {
           "hostname": "ssh.example.com",
-          "service": "ssh://127.0.0.1:22"
+          "service": "ssh://127.0.0.1:22",
+          "access": {
+            "team": "example-team",
+            "aud": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+          }
         },
         "wsl": {
           "hostname": "wsl.example.com",
@@ -14,7 +18,11 @@
         },
         "opencode": {
           "hostname": "opencode.example.com",
-          "service": "http://127.0.0.1:4096"
+          "service": "http://127.0.0.1:4096",
+          "access": {
+            "team": "example-team",
+            "aud": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
         }
       }
     }

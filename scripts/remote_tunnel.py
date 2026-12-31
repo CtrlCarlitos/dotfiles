@@ -20,12 +20,16 @@ platform:
                    copy; files already identical are not rewritten
   connections      count the live connections in `cloudflared tunnel info
                    --output json` (stdin); prints the number
+  access-check     every Access-protected entry's rule in --config-file makes
+                   cloudflared require a valid Access token for it
+                   (originRequest.access: required, teamName, audTag)
   layers           what `status` reports for the tunnel, one layer at a time:
                    zone, each record, the connector (the twin passes its
                    connection count), each loopback origin, each name's local
-                   resolution against public DNS, each public name's answer
+                   resolution against public DNS, each public name's answer, each
+                   Access-protected name's redirect to its team's sign-in
 
-For check, add, remove, dns-check and layers the effective remote_access JSON
+For check, access-check, add, remove, dns-check and layers the effective remote_access JSON
 (`chezmoi data`) arrives on stdin, as for remote_keys.py; system-stage reads
 no stdin, so it also runs elevated where chezmoi is not available. Lines for a person go to stdout as `OK|WARN|FAIL<TAB>text`; the
 twin prints them with its own markers. Exit codes: 0 done (or a clean check),
@@ -54,6 +58,12 @@ NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,63}$")
 LABEL_RE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
 SERVICE_RE = re.compile(r"^(http|https|ssh|rdp|tcp)://([^/:]+):([0-9]{1,5})(/.*)?$")
 ACCESS_KEYS = ("team", "aud")
+# The team name is the label before .cloudflareaccess.com; the audience tag is
+# the application's AUD (64 hex digits). Both are rendered into config.yml as
+# bare YAML scalars, so nothing that could change its shape is accepted.
+TEAM_RE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+AUD_RE = re.compile(r"^[A-Za-z0-9-]{1,128}$")
+ACCESS_DOMAIN = ".cloudflareaccess.com"
 
 
 def say(kind, text):
@@ -79,6 +89,9 @@ def exposure(entry):
         missing = [k for k in ACCESS_KEYS if not isinstance(access.get(k), str) or not access.get(k)]
         if missing:
             return "incomplete", ", ".join(missing)
+        bad = [k for k, rule in (("team", TEAM_RE), ("aud", AUD_RE)) if not rule.match(access[k])]
+        if bad:
+            return "malformed", ", ".join(bad)
         return "access", access["team"]
     return "neither", ""
 
@@ -138,8 +151,11 @@ def check(remote):
             else:
                 say("OK", f"{name} ({host}): declared public")
         elif kind == "access":
-            say("WARN", f"{name} ({host}): Access-protected by declaration (team {detail}); "
-                        "the Access check itself is not run yet (#420)")
+            say("OK", f"{name} ({host}): Access-protected (team {detail})")
+        elif kind == "malformed":
+            failed = True
+            say("FAIL", f"{name} ({host}): access {detail} is not a valid value "
+                        "(fix: team is the name before .cloudflareaccess.com; aud is the application's audience tag)")
         elif kind == "both":
             failed = True
             say("FAIL", f"{name} ({host}): declared both public and Access-protected "
@@ -381,6 +397,44 @@ def layer_public(name, host):
     return False
 
 
+def layer_access(name, host, team):
+    """An Access-protected name, asked from outside with no token: Cloudflare's
+    edge must answer with the redirect to the team's sign-in, before the tunnel
+    or the origin is involved. The origin's own X-Requires-Access header in the
+    answer means a request without a sign-in reached it. Whether a permitted
+    identity gets in stays the operator's check: sign in once."""
+    status, headers, body = public_fetch(host)
+    sign_in = f"https://{team}{ACCESS_DOMAIN}"
+    if status is None:
+        say("FAIL", f"access {host}: no answer ({headers})")
+        return True
+    if (headers.get(REQUIRES_ACCESS) or "").strip() == "1":
+        say("FAIL", f"access {host}: the origin answered a request without an Access sign-in (HTTP {status}) "
+                    f"(fix: stop the app behind {name}; create the Access application for exactly {host}, "
+                    "then rerun status)")
+        return True
+    location = headers.get("Location") or ""
+    target = urllib.parse.urlsplit(location)
+    if 300 <= status < 400 and target.scheme == "https" and target.netloc == f"{team}{ACCESS_DOMAIN}" \
+            and target.path.startswith("/cdn-cgi/access/login"):
+        say("OK", f"access {host}: asks for the Access sign-in ({team}{ACCESS_DOMAIN})")
+        return False
+    if 300 <= status < 400 and target.netloc.endswith(ACCESS_DOMAIN):
+        say("FAIL", f"access {host}: asks for another team's sign-in ({target.netloc}) "
+                    f"(fix: set access.team to the team that owns the application, or move it to {sign_in})")
+        return True
+    if 200 <= status < 300:
+        say("FAIL", f"access {host}: answers HTTP {status} without asking for the Access sign-in "
+                    f"(fix: create the Access application for exactly {host} in team {team}, then rerun status)")
+        return True
+    code = re.search(r"Error (1\d{3})", body or "")
+    say("FAIL", f"access {host}: answers HTTP {status}{', error ' + code.group(1) if code else ''}"
+                f"{' (redirect to ' + target.netloc + ')' if target.netloc else ''} instead of the Access sign-in; "
+                f"closed, but nobody can sign in (fix: create the Access application for exactly {host} "
+                f"in team {team}, then rerun status)")
+    return True
+
+
 def layer_assets(host, html):
     """A hint, never a verdict: static files Cloudflare's edge serves from its cache.
     A file replaced under the same name stays old there until the cache lets it go."""
@@ -533,10 +587,13 @@ def layers(remote, connections_count):
     for name, host in entries:
         missing, local = layer_cache(host)
         failed |= missing
-        if exposure(ingress[name])[0] == "public":
+        kind, detail = exposure(ingress[name])
+        if kind == "public":
             public = True
             if local:
                 failed |= layer_public(name, host)
+        elif kind == "access" and local:
+            failed |= layer_access(name, host, detail)
     if public:
         layer_zone_settings(zone_name, zone_id, token)
     return 1 if failed else 0
@@ -661,6 +718,11 @@ def add(args, remote):
             raise Refused("choose --public or the Access flags, not both")
         entry["public"] = True
     elif args.access_team and args.access_aud:
+        if not TEAM_RE.match(args.access_team):
+            raise Refused("--access-team is the team name before .cloudflareaccess.com "
+                          "(lowercase letters, digits and hyphens)")
+        if not AUD_RE.match(args.access_aud):
+            raise Refused("--access-aud is the Access application's audience tag (letters and digits)")
         entry["access"] = {"team": args.access_team, "aud": args.access_aud}
     else:
         raise Refused(f"{args.name}: an entry is declared public or Access-protected, never neither. "
@@ -873,6 +935,84 @@ def system_stage(args):
     return 0
 
 
+INGRESS_HOST = re.compile(r"^[ \t]*-[ \t]+hostname:[ \t]*(\S+)[ \t]*$")
+INGRESS_OTHER = re.compile(r"^[ \t]*-[ \t]+[A-Za-z]+:")
+RULE_KEY = re.compile(r"^[ \t]+(required|teamName|audTag):[ \t]*(\S*)[ \t]*$")
+LIST_ITEM = re.compile(r"^[ \t]+-[ \t]+([A-Za-z0-9-]+)[ \t]*$")
+
+
+def access_rules(text):
+    """{hostname: (required, teamName, [audTag...])} from a config.yml in the
+    shape tunnel render writes; a rule written some other way reads as absent,
+    which fails closed."""
+    rules, host, in_aud = {}, None, False
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = INGRESS_HOST.match(line)
+        if match:
+            host, in_aud = match.group(1), False
+            rules[host] = [False, "", []]
+        elif INGRESS_OTHER.match(line) or not line[0].isspace():
+            host, in_aud = None, False      # the catch-all rule, or a top-level key
+        elif host is None:
+            continue
+        elif RULE_KEY.match(line):
+            key, value = RULE_KEY.match(line).groups()
+            in_aud = key == "audTag"
+            if key == "required":
+                rules[host][0] = value == "true"
+            elif key == "teamName":
+                rules[host][1] = value
+        elif in_aud and LIST_ITEM.match(line):
+            rules[host][2].append(LIST_ITEM.match(line).group(1))
+        else:
+            in_aud = False
+    return {h: tuple(r) for h, r in rules.items()}
+
+
+def access_check(remote, config_file):
+    """Every Access-protected website's ingress rule makes cloudflared itself
+    require a valid Access token (originRequest.access: required, teamName,
+    audTag), so the name stays closed even when the Access application is
+    missing or wrong. Cloudflare documents that check for HTTP requests only:
+    an Access-protected ssh/rdp/tcp entry is named as guarded at the edge
+    alone. Findings name the entry, never the config's lines."""
+    ingress = ((remote or {}).get("tunnel") or {}).get("ingress") or {}
+    declared = {name: entry for name, entry in sorted(ingress.items())
+                if isinstance(entry, dict) and exposure(entry)[0] == "access"}
+    wanted = {}
+    for name, entry in declared.items():
+        if str(entry.get("service", "")).startswith(("http://", "https://")):
+            wanted[name] = entry
+        else:
+            say("WARN", f"tunnel validate: access - {name} ({entry.get('hostname', '')}): not a website, so "
+                        "cloudflared does not check its Access token; Cloudflare's edge alone guards it")
+    if not wanted:
+        return 0
+    try:
+        rules = access_rules(Path(config_file).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        say("FAIL", f"tunnel validate: access - {config_file} could not be read (fix: dot remote tunnel render)")
+        return 1
+    failed = False
+    for name, entry in wanted.items():
+        host, access = entry.get("hostname", ""), entry["access"]
+        required, team, auds = rules.get(host, (False, "", []))
+        if not required:
+            failed = True
+            say("FAIL", f"tunnel validate: access - {name} ({host}) is Access-protected, but its rule does not "
+                        "make cloudflared require the Access token (fix: dot remote tunnel render, "
+                        "then dot remote tunnel service)")
+        elif team != access["team"] or access["aud"] not in auds:
+            failed = True
+            say("FAIL", f"tunnel validate: access - {name} ({host}): the rule's team or audience tag differs "
+                        "from its access table (fix: dot remote tunnel render, then dot remote tunnel service)")
+        else:
+            say("OK", f"tunnel validate: access - {name} ({host}): cloudflared requires its Access token")
+    return 1 if failed else 0
+
+
 def connections(raw):
     """Live connections across every connector; pending reconnects do not count."""
     info = json.loads(raw or "{}")
@@ -907,6 +1047,8 @@ def main():
     p_stage.add_argument("--source-dir", required=True)
     p_stage.add_argument("--dest-dir", required=True)
     sub.add_parser("connections")
+    p_access = sub.add_parser("access-check")
+    p_access.add_argument("--config-file", required=True)
     p_layers = sub.add_parser("layers")
     p_layers.add_argument("--connections", type=int, default=-1,
                           help="live connections the twin read; -1 when it could not read them")
@@ -918,6 +1060,8 @@ def main():
     remote = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
     if args.action == "check":
         return check(remote)
+    if args.action == "access-check":
+        return access_check(remote, args.config_file)
     if args.action == "layers":
         return layers(remote, args.connections)
     if args.action == "add":

@@ -55,7 +55,7 @@ ra_die() {
 }
 
 cmd_tunnel_render()   { ra_tunnel_render; }
-cmd_tunnel_validate() { ra_tunnel_validate; }
+cmd_tunnel_validate() { ra_tunnel_validate && ra_tunnel_access_check; }
 cmd_tunnel_add()      { ra_tunnel_add ${1+"$@"}; }
 cmd_tunnel_remove()   { ra_tunnel_remove ${1+"$@"}; }
 cmd_tunnel_service()  { ra_tunnel_service ${1+"$@"}; }
@@ -461,8 +461,9 @@ ra_status_cloudflare() {
         return 0
     fi
     # Validate quietly: cloudflared's errors can echo config lines, and the
-    # doctor never prints configuration content.
-    if cloudflared tunnel ingress validate --config "$cfg" >/dev/null 2>&1; then
+    # doctor never prints configuration content. --config is a `tunnel` flag:
+    # placed after `ingress validate`, cloudflared prints its help and exits 0.
+    if cloudflared tunnel --config "$cfg" ingress validate >/dev/null 2>&1; then
         ra_ok "cloudflared: tunnel config valid (${cfg})"
     else
         ra_fail "cloudflared: tunnel config invalid (${cfg}) (fix: dot remote tunnel render)"
@@ -470,6 +471,8 @@ ra_status_cloudflare() {
     # Every entry is declared public or Access-protected, never neither (#541).
     if [ -n "$(ra_cfg_keys tunnel.ingress)" ]; then
         ra_tunnel_py check || true
+        # ...and each Access-protected one is enforced by cloudflared (#420).
+        ra_tunnel_py access-check --config-file "$cfg" || true
     fi
     # The layers, each with its own failure and fix (#541): zone, records,
     # connector, origins, local resolution against public DNS, public answers.
@@ -581,7 +584,7 @@ cmd_status() {
 
 ra_tunnel_render() {
     local cfg="${RA_TUNNEL_CONFIG:-${HOME}/.cloudflared/config.yml}"
-    local json id name hostname service ingress=""
+    local json id name hostname service team aud ingress=""
     json="$(ra_data_json)"
     id="$(ra_json_str "$json" tunnel.id "")"
     [ -n "$id" ] || ra_die "tunnel render: no tunnel id under [data.remote_access.tunnel]"
@@ -597,6 +600,33 @@ ra_tunnel_render() {
         ingress="${ingress}  - hostname: ${hostname}
     service: ${service}
 "
+        # An access table on a website makes cloudflared itself require a
+        # valid Access token for this hostname (#420): without one the request
+        # is refused before the origin, so a missing or wrong Access
+        # application keeps the name closed. Cloudflare documents the check
+        # for HTTP requests only, so ssh/rdp/tcp entries stay guarded at the
+        # edge alone. Both values land as bare YAML scalars.
+        team="$(ra_json_str "$json" "tunnel.ingress.${name}.access.team" "")"
+        aud="$(ra_json_str "$json" "tunnel.ingress.${name}.access.aud" "")"
+        case "$service" in
+            http://* | https://*) ;;
+            *) team="" aud="" ;;
+        esac
+        if [ -n "$team" ] || [ -n "$aud" ]; then
+            case "$team" in
+                "" | -* | *- | *[!a-z0-9-]*) ra_die "tunnel render: ingress ${name} has no valid access.team" ;;
+            esac
+            case "$aud" in
+                "" | *[!A-Za-z0-9-]*) ra_die "tunnel render: ingress ${name} has no valid access.aud" ;;
+            esac
+            ingress="${ingress}    originRequest:
+      access:
+        required: true
+        teamName: ${team}
+        audTag:
+          - ${aud}
+"
+        fi
     done <<EOF
 $(ra_cfg_keys tunnel.ingress)
 EOF
@@ -640,6 +670,16 @@ ra_tunnel_validate() {
         return 0
     fi
     return 1
+}
+
+# ra_tunnel_access_check: every Access-protected entry's rule in the rendered
+# config makes cloudflared require a valid Access token for its hostname
+# (#420). It needs the chezmoi data, so the elevated service step, which
+# validates the staged copy as root, relies on its unelevated half having
+# run it.
+ra_tunnel_access_check() {
+    local cfg="${RA_TUNNEL_CONFIG:-${HOME}/.cloudflared/config.yml}"
+    ra_tunnel_py access-check --config-file "$cfg"
 }
 
 # ---------------------------------------------------------------------------
@@ -767,6 +807,7 @@ ra_tunnel_service() {
     if [ "$(id -u)" != "0" ]; then
         ra_tunnel_render || return 1
         ra_tunnel_validate || return 1
+        ra_tunnel_access_check || return 1
         script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
         printf '%s
 ' 'ACTION REQUIRED (elevated):' "    sudo bash ${script} tunnel service"
@@ -851,6 +892,7 @@ ra_tunnel_add() {
     [ "$rc" -eq 0 ] || return 0
     ra_tunnel_render
     ra_tunnel_validate || return 1
+    ra_tunnel_access_check || return 1
     ra_tunnel_service_note
 }
 
@@ -868,6 +910,7 @@ ra_tunnel_remove() {
     [ "$rc" -ne 0 ] || ra_dns_flush
     ra_tunnel_render
     ra_tunnel_validate || return 1
+    ra_tunnel_access_check || return 1
     ra_tunnel_service_note
     return "$rc"
 }
