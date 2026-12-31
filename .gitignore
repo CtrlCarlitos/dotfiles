@@ -53,6 +53,11 @@ node_modules/
 docs/research/
 docs/superpowers/
 
+# guardrail's repo overlay: web hosts are granted machine wide with
+# `guardrail egress grant --scope global` (docs/guardrail-install.md). A
+# local overlay, if one appears, stays uncommitted.
+/guardrail.toml
+
 # Leftovers of the removed Graft integration (2026-10-09): a source tree that
 # was `graft init`-ed keeps its local graph and wiring until deleted by hand,
 # and none of it may be committed (`.graft` can hold credentials, the shims bake
